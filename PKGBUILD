@@ -1,5 +1,5 @@
 # Maintainer: dmahringer
-# Build & install from this folder:  makepkg -si
+# Build & install from this folder:  makepkg -si   (update: git pull && makepkg -sif)
 pkgname=gearshift
 pkgver=0.7.0
 pkgrel=1

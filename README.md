@@ -63,6 +63,9 @@ makepkg -si
 systemctl --user enable --now gearshiftd     # on Hyprland: exec-once = gearshiftd
 ```
 
+To update: `git pull && makepkg -sif`. The `-f` matters: between releases the version
+number stays the same, and without it makepkg reinstalls the package it built last time.
+
 **Everything else, including Bazzite, Fedora (Silverblue too), Ubuntu, Mint and openSUSE:**
 
 ```bash
