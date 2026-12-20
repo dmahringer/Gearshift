@@ -284,14 +284,19 @@ class LevelMeter(QWidget):
 
 
 class MeterFeed(QObject):
-    """Levels from PipeWire: one small `pw-record` (8 kHz, mono) per node, read as it
-    comes. Runs only while the Mixer page is on screen."""
+    """Levels from PipeWire: one small `pw-record` (8 kHz, mono, 16 bit) per node, read as it
+    comes. Runs only while the Mixer page is on screen.
+
+    What pw-record writes to stdout depends on its version: raw samples (1.0), or with
+    libsndfile a Sun .au stream, big-endian after a header (newer ones, unless --raw). The
+    first bytes tell which."""
     level = Signal(str, float)            # key, peak dBFS
 
     def __init__(self):
         super().__init__()
         self.available = bool(shutil.which("pw-record"))
         self.procs: dict[str, tuple] = {}  # key -> (QProcess, target)
+        self.streams: dict[str, dict] = {}  # key -> how to read its bytes
 
     def want(self, targets: dict):
         """key -> (node name, is a sink) or None. Starts, restarts and stops recorders."""
@@ -314,22 +319,48 @@ class MeterFeed(QObject):
         props = f"{{ node.name = gearshift_meter_{key} media.name = \"Gearshift meter\" " \
                 f"stream.capture.sink = {'true' if sink else 'false'} }}"
         proc = QProcess(self)
+        self.streams[key] = {"head": b"", "skip": None, "swap": False, "rest": b""}
         proc.readyReadStandardOutput.connect(lambda k=key, p=proc: self._read(k, p))
         proc.start("pw-record", ["--target", name, "--rate", "8000", "--channels", "1", "--format", "s16",
                                  "--latency", "40ms", "-P", props, "-"])
         self.procs[key] = (proc, target)
 
     def _end(self, key):
+        self.streams.pop(key, None)
         proc, _ = self.procs.pop(key)
         proc.readyReadStandardOutput.disconnect()
         proc.kill()
         proc.waitForFinished(500)
 
     def _read(self, key, proc):
+        st = self.streams.setdefault(key, {"head": b"", "skip": None, "swap": False, "rest": b""})
         data = bytes(proc.readAllStandardOutput())
-        if len(data) < 2:
+        if st["skip"] is None:                 # not sure yet what kind of stream this is
+            st["head"] += data
+            head = st["head"]
+            if len(head) < 24:
+                return
+            if head[:4] == b".snd":            # Sun .au: big-endian, header size at bytes 4..8
+                st["skip"], st["swap"] = int.from_bytes(head[4:8], "big"), True
+            elif head[:4] == b"RIFF":          # WAV: little-endian, find the data chunk
+                i = head.find(b"data")
+                if i < 0:
+                    return
+                st["skip"] = i + 8
+            else:
+                st["skip"] = 0
+            data, st["head"] = head, b""
+        if st["skip"]:
+            cut = min(st["skip"], len(data))
+            data, st["skip"] = data[cut:], st["skip"] - cut
+        data = st["rest"] + data
+        n = len(data) // 2 * 2
+        data, st["rest"] = data[:n], data[n:]
+        if not data:
             return
-        a = array.array("h", data[:len(data) // 2 * 2])
+        a = array.array("h", data)
+        if st["swap"]:
+            a.byteswap()
         peak = max(max(a), -min(a)) / 32768.0
         self.level.emit(key, 20 * math.log10(peak) if peak > 0 else METER_FLOOR)
 

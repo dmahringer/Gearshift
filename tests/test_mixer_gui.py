@@ -1,4 +1,5 @@
 """Mixer page: channels, apps dragged between them, volume, mute and EQ."""
+import math
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
@@ -194,7 +195,25 @@ def test_meter_feed_reads_levels(monkeypatch):
     feed.level.connect(lambda k, db: got.append((k, round(db, 1))))
 
     class P:
+        def __init__(self, *chunks):
+            self.chunks = list(chunks)
+
         def readAllStandardOutput(self):
-            return GM.array.array("h", [0, 16384, -8192]).tobytes()
-    feed._read("game", P())
+            return self.chunks.pop(0)
+    # raw little-endian samples (pw-record 1.0)
+    raw = GM.array.array("h", [0] * 12 + [16384, -8192]).tobytes()
+    p = P(raw[:10], raw[10:])
+    feed._read("game", p)
+    feed._read("game", p)
     assert got == [("game", -6.0)]
+    # a Sun .au stream (newer pw-record writes one to stdout): header, then big-endian samples
+    got.clear()
+    samples = GM.array.array("h", [1000, -32767 // 4, 0, 5])
+    samples.byteswap()
+    au = (b".snd" + (32).to_bytes(4, "big") + b"\xff" * 4 + (3).to_bytes(4, "big") +
+          (8000).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"\0" * 8) + samples.tobytes()
+    p = P(au[:7], au[7:33], au[33:])        # split anywhere, even mid-sample
+    for _ in range(3):
+        feed._read("chat", p)
+    assert got and max(db for _, db in got) == round(20 * math.log10((32767 // 4) / 32768), 1)
+    assert all(db < -10 for _, db in got)
