@@ -67,9 +67,12 @@ class DemoClient:
             "channels": {"chat": {"volume": 80, "preset": "Voice clarity", "eq": voice},
                          "game": {"preset": "Footsteps", "eq": copy.deepcopy(PRESETS["output"]["Footsteps"]),
                                   "spatial": {"on": True, "mode": "headphone", "immersion": 30, "distance": 20}},
-                         "media": {"volume": 55, "device": "alsa_output.pci-0000_0c_00.4.analog-stereo"},
                          "aux": {"volume": 70, "mute": True},
-                         "mic": {"preset": "Clear voice", "eq": copy.deepcopy(PRESETS["mic"]["Clear voice"])}},
+                         "mic": {"preset": "Clear voice", "eq": copy.deepcopy(PRESETS["mic"]["Clear voice"]),
+                                 "processing": {"suppress": True, "gate": True, "threshold": -48},
+                                 "stream_volume": 90},
+                         "media": {"volume": 55, "device": "alsa_output.pci-0000_0c_00.4.analog-stereo",
+                                   "stream_mute": True}},
             "apps": {"discord": "chat", "firefox": "media", "spotify": "media", "obs": "aux"}})
         self.status = {"profile": "Desktop", "locked": None, "window": {"class": "kitty", "title": "zsh"},
                        "devices": [MOUSE, KEYBOARD, HEADSET, ARCTIS], "remap": True,
@@ -133,4 +136,5 @@ class DemoClient:
                             {"name": speakers, "description": "Speakers"}],
                 "inputs": [{"name": "alsa_input.usb-Logitech_G733", "description": "G733 Gaming Headset Mono"},
                            {"name": "alsa_input.pci-0000_0c_00.4.analog-stereo", "description": "Line In"}],
-                "streams": streams, "dial": None}
+                "streams": streams, "dial": None, "suppressor": True, "can_stream": True,
+                "streamer": bool(m.get("streamer")), "demo": True}

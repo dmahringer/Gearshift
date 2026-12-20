@@ -1,11 +1,15 @@
 """The Mixer page: a Mixer tab (Master, Game, Chat, Media, Aux, Mic, ChatMix, apps dragged
-between channels) and one tab per channel (parametric EQ, presets, virtual surround)."""
+between channels, level meters, streamer mode) and one tab per channel (parametric EQ,
+presets, spatial audio on Game and Media, noise suppression and gate on Mic)."""
 from __future__ import annotations
 
+import array
 import copy
 import math
+import shutil
+import time
 
-from PySide6.QtCore import QMimeData, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QMimeData, QObject, QPointF, QProcess, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
                                QHBoxLayout, QInputDialog, QLabel, QListWidget, QListWidgetItem, QMenu,
@@ -19,6 +23,7 @@ OUTPUTS = MX.OUTPUTS
 TABS = ("mixer",) + MX.CHANNELS
 LABELS = {"master": "MASTER", "game": "GAME", "chat": "CHAT", "media": "MEDIA", "aux": "AUX", "mic": "MIC",
           "mixer": "MIXER"}
+STREAM_COLOR = "#FFD400"
 COLORS = {"master": TEXT, "game": "#00B4FF", "chat": "#3DFF6E", "media": "#FF8A00", "aux": "#B14DFF",
           "mic": "#FF3DAE", "mixer": ACCENT}
 HINTS = {"master": "Every output channel", "game": "Everything you haven't sorted",
@@ -163,16 +168,40 @@ class Strip(QWidget):
         self.preset = QComboBox(); self.preset.setMinimumWidth(10); self.preset.setToolTip("Equalizer preset")
         l.addWidget(self.preset)
         self.preset.setVisible(ch != "master")
-        row = QHBoxLayout(); row.setSpacing(12)
+        row = QHBoxLayout(); row.setSpacing(10)
+        self.meter = LevelMeter(COLORS[ch]); self.meter.setFixedHeight(150)
+        self.meter.setToolTip("Level")
         self.slider = QSlider(Qt.Vertical); self.slider.setRange(0, 100); self.slider.setFixedHeight(150)
         self.slider.setStyleSheet(f"QSlider::sub-page:vertical {{ background: {LINE}; }}"
                                   f"QSlider::add-page:vertical {{ background: {COLORS[ch]}; border-radius: 2px; }}")
+        self.slider.setToolTip("Your volume")
+        # streamer mode: a second slider for what the stream gets
+        self.stream_box = QWidget()
+        sb = QVBoxLayout(self.stream_box); sb.setContentsMargins(0, 0, 0, 0); sb.setSpacing(4)
+        self.stream_slider = QSlider(Qt.Vertical); self.stream_slider.setRange(0, 100)
+        self.stream_slider.setFixedHeight(126)
+        self.stream_slider.setStyleSheet(f"QSlider::sub-page:vertical {{ background: {LINE}; }}"
+                                         f"QSlider::add-page:vertical {{ background: {STREAM_COLOR}; "
+                                         "border-radius: 2px; }")
+        self.stream_slider.setToolTip("Stream volume: what \u201cStream (Gearshift)\u201d gets")
+        self.stream_mute = QPushButton("\u2715"); self.stream_mute.setCheckable(True)
+        self.stream_mute.setFixedSize(28, 30)
+        self.stream_mute.setStyleSheet(f"QPushButton {{ padding:0; font-size:12px; }}"
+                                       f"QPushButton:checked {{ background:{STREAM_COLOR}; color:#1a1400; "
+                                       f"border-color:{STREAM_COLOR}; }}")
+        self.stream_mute.setToolTip("Mute on stream")
+        sb.addWidget(self.stream_slider, 0, Qt.AlignHCenter); sb.addWidget(self.stream_mute, 0, Qt.AlignHCenter)
+        self.stream_box.setVisible(False)
         side = QVBoxLayout(); side.setSpacing(8)
         self.value = _label("100%", "big"); self.value.setStyleSheet("font-size:28px;")
+        self.stream_value = _label("", "muted")
+        self.stream_value.setStyleSheet(f"color:{STREAM_COLOR}; font-weight:700;")
+        self.stream_value.setVisible(False)
         self.note = _label("", "muted"); self.note.setWordWrap(True)
         self.mute = QPushButton("MUTE"); self.mute.setCheckable(True)
-        side.addWidget(self.value); side.addWidget(self.note); side.addStretch(1); side.addWidget(self.mute)
-        row.addWidget(self.slider); row.addLayout(side, 1)
+        side.addWidget(self.value); side.addWidget(self.stream_value); side.addWidget(self.note)
+        side.addStretch(1); side.addWidget(self.mute)
+        row.addWidget(self.meter); row.addWidget(self.slider); row.addWidget(self.stream_box); row.addLayout(side, 1)
         l.addLayout(row)
         if ch in OUTPUTS:
             l.addWidget(_label("APPS", "h2"))
@@ -188,6 +217,121 @@ class Strip(QWidget):
         self.value.setText(f"{int(c['volume'])}%")
         self.mute.blockSignals(True); self.mute.setChecked(bool(c["mute"])); self.mute.blockSignals(False)
         self.value.setStyleSheet(f"font-size:28px; color:{MUTED if c['mute'] else TEXT};")
+        self.stream_slider.blockSignals(True); self.stream_slider.setValue(int(c["stream_volume"]))
+        self.stream_slider.blockSignals(False)
+        self.stream_mute.blockSignals(True); self.stream_mute.setChecked(bool(c["stream_mute"]))
+        self.stream_mute.blockSignals(False)
+        self.show_stream_value(c)
+
+    def show_stream_value(self, c: dict):
+        self.stream_value.setText("STREAM " + ("MUTED" if c["stream_mute"] else f"{int(c['stream_volume'])}%"))
+
+    def set_streamer(self, on: bool):
+        self.stream_box.setVisible(on)
+        self.stream_value.setVisible(on)
+
+
+# ====================================================================== level meters
+
+METER_FLOOR = -60.0
+
+
+class LevelMeter(QWidget):
+    """A thin level bar (dBFS) that falls back slowly, like a hardware meter."""
+
+    def __init__(self, color: str, vertical: bool = True, lo: float = METER_FLOOR, hi: float = 0.0):
+        super().__init__()
+        self.color, self.vertical = QColor(color), vertical
+        self.lo, self.hi = lo, hi
+        self.db = METER_FLOOR
+        self.threshold = None            # dB mark (the noise gate's)
+        self._t = time.monotonic()
+        if vertical:
+            self.setFixedWidth(8)
+        else:
+            self.setFixedHeight(10)
+
+    def set_level(self, db: float):
+        now = time.monotonic()
+        fallen = self.db - 30.0 * (now - self._t)          # 30 dB a second
+        self._t = now
+        new = max(min(self.lo, METER_FLOOR), min(0.0, max(db, fallen)))
+        if abs(new - self.db) > 0.2:
+            self.db = new
+            self.update()
+
+    def _frac(self, db):
+        return max(0.0, min(1.0, (db - self.lo) / (self.hi - self.lo)))
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(LINE))
+        p.drawRoundedRect(r, 3, 3)
+        f = self._frac(self.db)
+        if f > 0:
+            p.setBrush(self.color)
+            if self.vertical:
+                p.drawRoundedRect(QRectF(r.left(), r.bottom() - r.height() * f, r.width(), r.height() * f), 3, 3)
+            else:
+                p.drawRoundedRect(QRectF(r.left(), r.top(), r.width() * f, r.height()), 3, 3)
+        if self.threshold is not None and not self.vertical:
+            x = r.left() + r.width() * self._frac(self.threshold)
+            p.setPen(QPen(QColor(TEXT), 2))
+            p.drawLine(QPointF(x, r.top() - 1), QPointF(x, r.bottom() + 1))
+
+
+class MeterFeed(QObject):
+    """Levels from PipeWire: one small `pw-record` (8 kHz, mono) per node, read as it
+    comes. Runs only while the Mixer page is on screen."""
+    level = Signal(str, float)            # key, peak dBFS
+
+    def __init__(self):
+        super().__init__()
+        self.available = bool(shutil.which("pw-record"))
+        self.procs: dict[str, tuple] = {}  # key -> (QProcess, target)
+
+    def want(self, targets: dict):
+        """key -> (node name, is a sink) or None. Starts, restarts and stops recorders."""
+        if not self.available:
+            return
+        for key in list(self.procs):
+            proc, target = self.procs[key]
+            if targets.get(key) != target or proc.state() == QProcess.NotRunning:
+                self._end(key)
+        for key, target in targets.items():
+            if target and key not in self.procs:
+                self._start(key, target)
+
+    def stop(self):
+        for key in list(self.procs):
+            self._end(key)
+
+    def _start(self, key, target):
+        name, sink = target
+        props = f"{{ node.name = gearshift_meter_{key} media.name = \"Gearshift meter\" " \
+                f"stream.capture.sink = {'true' if sink else 'false'} }}"
+        proc = QProcess(self)
+        proc.readyReadStandardOutput.connect(lambda k=key, p=proc: self._read(k, p))
+        proc.start("pw-record", ["--target", name, "--rate", "8000", "--channels", "1", "--format", "s16",
+                                 "--latency", "40ms", "-P", props, "-"])
+        self.procs[key] = (proc, target)
+
+    def _end(self, key):
+        proc, _ = self.procs.pop(key)
+        proc.readyReadStandardOutput.disconnect()
+        proc.kill()
+        proc.waitForFinished(500)
+
+    def _read(self, key, proc):
+        data = bytes(proc.readAllStandardOutput())
+        if len(data) < 2:
+            return
+        a = array.array("h", data[:len(data) // 2 * 2])
+        peak = max(max(a), -min(a)) / 32768.0
+        self.level.emit(key, 20 * math.log10(peak) if peak > 0 else METER_FLOOR)
 
 
 class ChatMixBar(QWidget):
@@ -236,6 +380,13 @@ class MixerTab(QWidget):
         l.addLayout(row, 1)
         self.chatmix = ChatMixBar()
         l.addWidget(self.chatmix)
+        self.streamer_box = QWidget(); self.streamer_box.setObjectName("panel")
+        sl = QHBoxLayout(self.streamer_box); sl.setContentsMargins(18, 10, 18, 10); sl.setSpacing(14)
+        self.streamer = QCheckBox("STREAMER MODE")
+        self.streamer.setStyleSheet("font-weight:700; letter-spacing:2px;")
+        self.streamer_note = _label("", "muted"); self.streamer_note.setWordWrap(True)
+        sl.addWidget(self.streamer); sl.addWidget(self.streamer_note, 1)
+        l.addWidget(self.streamer_box)
         self.other_box = QWidget()
         ol = QHBoxLayout(self.other_box); ol.setContentsMargins(0, 0, 0, 0); ol.setSpacing(12)
         ol.addWidget(_label("PLAYING ELSEWHERE", "h2"))
@@ -533,6 +684,79 @@ class SpatialPanel(QWidget):
         self.changed.emit(True)
 
 
+class MicPanel(QWidget):
+    """The Mic channel's processing: noise suppression (RNNoise) and a noise gate, with the
+    microphone's level to set the gate by."""
+    changed = Signal(bool)            # True: commit now, False: save soon (a slider moving)
+
+    def __init__(self):
+        super().__init__()
+        self.pr = dict(MX.MIC_DEFAULT)
+        self.setObjectName("panel")
+        l = QVBoxLayout(self); l.setContentsMargins(18, 14, 18, 14); l.setSpacing(10)
+        big = "font-size:15px; font-weight:700; letter-spacing:2px;"
+        self.suppress = QCheckBox("NOISE SUPPRESSION"); self.suppress.setStyleSheet(big)
+        self.suppress.toggled.connect(lambda v: self._set("suppress", bool(v), True))
+        l.addWidget(self.suppress)
+        self.suppress_note = _label("", "muted"); self.suppress_note.setWordWrap(True)
+        self.suppress_note.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        l.addWidget(self.suppress_note)
+        l.addSpacing(6)
+        self.gate = QCheckBox("NOISE GATE"); self.gate.setStyleSheet(big)
+        self.gate.toggled.connect(lambda v: self._set("gate", bool(v), True))
+        l.addWidget(self.gate)
+        row = QHBoxLayout(); row.setSpacing(12)
+        row.addWidget(_label("Opens at", "muted"))
+        self.threshold = QSlider(Qt.Horizontal); self.threshold.setRange(*MX.GATE_RANGE)
+        self.threshold.valueChanged.connect(lambda v: self._set("threshold", int(v), False))
+        self.value = _label("", "muted"); self.value.setMinimumWidth(70)
+        row.addWidget(self.threshold, 1); row.addWidget(self.value)
+        l.addLayout(row)
+        mrow = QHBoxLayout(); mrow.setSpacing(12)
+        mrow.addWidget(_label("Your mic", "muted"))
+        # the same scale as the slider above it, so the mark sits under the handle
+        self.meter = LevelMeter(COLORS["mic"], vertical=False, lo=MX.GATE_RANGE[0], hi=MX.GATE_RANGE[1])
+        mrow.addWidget(self.meter, 1)
+        mrow.addSpacing(82)
+        l.addLayout(mrow)
+        note = _label("Talk normally, then move the gate just below where your voice peaks: quieter sounds "
+                      "(keyboard, fans, breathing) are cut, closing over the 10 dB below the mark.", "muted")
+        note.setWordWrap(True)
+        l.addWidget(note)
+
+    def load(self, pr: dict, suppressor: bool):
+        self.pr = dict(pr)
+        for w in (self.suppress, self.gate, self.threshold):
+            w.blockSignals(True)
+        self.suppress.setChecked(self.pr["suppress"])
+        self.gate.setChecked(self.pr["gate"])
+        self.threshold.setValue(self.pr["threshold"])
+        for w in (self.suppress, self.gate, self.threshold):
+            w.blockSignals(False)
+        self.set_suppressor(suppressor)
+        self._show()
+
+    def set_suppressor(self, found: bool):
+        self.suppress.setEnabled(found or self.pr["suppress"])
+        self.suppress_note.setText(
+            "Removes steady and background noise from your voice with RNNoise, a small neural network, "
+            "on your own PC." if found else
+            "Needs the RNNoise plugin. Arch: pacman -S noise-suppression-for-voice. Elsewhere (Bazzite, "
+            "Fedora...): download linux-rnnoise.zip from github.com/werman/noise-suppression-for-voice/releases "
+            "and copy ladspa/librnnoise_ladspa.so into ~/.ladspa. Then switch the mixer off and on.")
+
+    def _show(self):
+        self.threshold.setEnabled(self.pr["gate"])
+        self.value.setText(f"{self.pr['threshold']} dB")
+        self.meter.threshold = self.pr["threshold"] if self.pr["gate"] else None
+        self.meter.update()
+
+    def _set(self, key, value, now: bool):
+        self.pr[key] = value
+        self._show()
+        self.changed.emit(now)
+
+
 class ChannelTab(QWidget):
     """Equalizer, presets and virtual surround of one channel."""
 
@@ -558,8 +782,9 @@ class ChannelTab(QWidget):
         bl = QVBoxLayout(box); bl.setContentsMargins(18, 14, 18, 14); bl.setSpacing(10)
         bl.addWidget(_label("EQUALIZER", "h2"))
         self.graph = EqGraph()
-        if ch in MX.SPATIAL_CHANNELS:
-            self.graph.setMinimumHeight(190); self.graph.color = QColor(COLORS[ch])
+        self.graph.color = QColor(COLORS[ch])
+        if ch in MX.SPATIAL_CHANNELS or ch == "mic":
+            self.graph.setMinimumHeight(190)
         self.graph.changed.connect(self._graph_changed)
         self.graph.selected.connect(self._select)
         bl.addWidget(self.graph, 1)
@@ -593,6 +818,10 @@ class ChannelTab(QWidget):
         if self.spatial:
             self.spatial.changed.connect(self._spatial)
             l.addWidget(self.spatial)
+        self.mic = MicPanel() if ch == "mic" else None
+        if self.mic:
+            self.mic.changed.connect(self._mic)
+            l.addWidget(self.mic)
 
     @property
     def c(self) -> dict:
@@ -609,6 +838,8 @@ class ChannelTab(QWidget):
         self.graph.update()
         if self.spatial:
             self.spatial.load(MX.spatial_settings(self.c))
+        if self.mic:
+            self.mic.load(MX.mic_settings(self.c), bool((self.page.st or {}).get("suppressor")))
         self._loading = False
         self._select(self.graph.sel)
 
@@ -691,6 +922,15 @@ class ChannelTab(QWidget):
                 c["preset"] = None
         self.page.store.commit()
 
+    def _mic(self, now: bool):
+        if self._loading:
+            return
+        self.c["processing"] = dict(self.mic.pr)
+        if now:
+            self.page.store.commit()
+        else:
+            self.page.store.save_later()
+
     def _spatial(self, now: bool):
         if self._loading:
             return
@@ -747,9 +987,18 @@ class MixerPage(QWidget):
             if s.apps:
                 s.apps.dropped.connect(self.move)
                 s.apps.menu_wanted.connect(self._app_menu)
+        for ch, s in self.mixer.strips.items():
+            s.stream_slider.valueChanged.connect(lambda v, c=ch: self._stream_volume(c, v))
+            s.stream_mute.toggled.connect(lambda on, c=ch: self._stream_mute(c, on))
         self.mixer.other.menu_wanted.connect(self._app_menu)
         self.mixer.chatmix.moved.connect(self._chatmix)
+        self.mixer.streamer.toggled.connect(self._streamer)
 
+        self.meters = MeterFeed()
+        self.meters.level.connect(self._level)
+        self._levels: dict[str, float] = {}
+        self.fall = QTimer(self, interval=100)         # meters fall back when a channel goes quiet
+        self.fall.timeout.connect(self._fall)
         self.timer = QTimer(self, interval=1000)
         self.timer.timeout.connect(self.refresh)
         store.config_changed.connect(self.load)
@@ -762,16 +1011,20 @@ class MixerPage(QWidget):
         self.stack.setCurrentWidget(self.mixer if key == "mixer" else self.channels[key])
         if key != "mixer":
             self.channels[key].load()
+        self._meters()
 
     def showEvent(self, ev):
         super().showEvent(ev)
         self.load()
         self.refresh()
         self.timer.start()
+        self.fall.start()
 
     def hideEvent(self, ev):
         super().hideEvent(ev)
         self.timer.stop()
+        self.fall.stop()
+        self.meters.stop()
 
     def refresh(self):
         st = self.store.call("mixer_status")
@@ -842,6 +1095,24 @@ class MixerPage(QWidget):
             self.note.setText("Drag apps between channels; Gearshift remembers where each app goes. Apps you "
                               "haven't sorted play in Game. Click a channel's name for its equalizer.")
         self.stack.setEnabled(on)
+        streamer = bool(m.get("streamer"))
+        can = st.get("can_stream", True)
+        self.mixer.streamer.blockSignals(True); self.mixer.streamer.setChecked(streamer)
+        self.mixer.streamer.blockSignals(False)
+        self.mixer.streamer.setEnabled(can)
+        self.mixer.streamer_note.setText(
+            "Streamer mode needs pw-link (part of PipeWire's tools)." if not can else
+            "A second mix for your audience: each channel gets a yellow STREAM slider, independent of what you "
+            "hear. In OBS add an Audio Input Capture and pick \u201cStream (Gearshift)\u201d. The stream gets "
+            "every channel before your EQ and spatial audio, and your Mic after its processing."
+            if streamer else
+            "Stream with a different mix than you hear: turn the game down on stream while you still hear it, "
+            "keep music off the VOD.")
+        for s in self.mixer.strips.values():
+            s.set_streamer(streamer)
+        mic = self.channels["mic"].mic
+        mic.set_suppressor(bool(st.get("suppressor")))
+        self._meters()
         dial = st.get("dial")
         pos = MX.chatmix_pos(dial["game"], dial["chat"]) if dial else int(m.get("chatmix") or 0)
         self.mixer.chatmix.set_position(pos, bool(dial))
@@ -871,6 +1142,38 @@ class MixerPage(QWidget):
             if s.get("channel") is None:
                 self._add(other, app, f"{s['label']}  \u2192  {s.get('device') or '?'}", "")
         self.mixer.other_box.setVisible(other.count() > 0)
+
+    # ------------------------------------------------------------------ meters
+    def _meters(self):
+        st, m = self.st or {}, self.m
+        targets = {}
+        if st.get("demo"):                 # demo mode: made-up levels
+            for key, db in {"game": -9, "chat": -16, "media": -12, "aux": -60, "mic": -20, "rawmic": -24}.items():
+                self._level(key, db)
+            return
+        if self.isVisible() and m["enabled"] and st.get("running"):
+            targets = {ch: (MX.node_name(ch), ch != "mic") for ch in MX.CHANNELS}
+            raw = (st.get("devices") or {}).get("mic")
+            if raw and self.stack.currentWidget() is self.channels["mic"]:
+                targets["rawmic"] = (raw, False)
+        self.meters.want(targets)
+
+    def _level(self, key, db):
+        self._levels[key] = db
+        if key == "rawmic":
+            self.channels["mic"].mic.meter.set_level(db)
+            return
+        self.mixer.strips[key].meter.set_level(db)
+        if key in OUTPUTS:
+            self.mixer.strips["master"].meter.set_level(max(self._levels.get(c, METER_FLOOR) for c in OUTPUTS))
+
+    def _fall(self):
+        if (self.st or {}).get("demo"):
+            return
+        for s in self.mixer.strips.values():
+            s.meter.set_level(METER_FLOOR)
+        self.channels["mic"].mic.meter.set_level(METER_FLOOR)
+        self._levels = {k: max(METER_FLOOR, v - 3.0) for k, v in self._levels.items()}
 
     def _chatmix_notes(self, pos):
         g, c = MX.chatmix_split(pos)
@@ -913,6 +1216,22 @@ class MixerPage(QWidget):
 
     def _mute(self, ch, on):
         channel(self.store.config, ch)["mute"] = bool(on)
+        self.store.commit()
+
+    def _stream_volume(self, ch, v):
+        c = channel(self.store.config, ch)
+        c["stream_volume"] = int(v)
+        self.mixer.strips[ch].show_stream_value(c)
+        self.store.save_later()
+
+    def _stream_mute(self, ch, on):
+        c = channel(self.store.config, ch)
+        c["stream_mute"] = bool(on)
+        self.mixer.strips[ch].show_stream_value(c)
+        self.store.commit()
+
+    def _streamer(self, on):
+        self.m["streamer"] = bool(on)
         self.store.commit()
 
     def _chatmix(self, pos):
