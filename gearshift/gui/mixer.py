@@ -754,15 +754,32 @@ class MicPanel(QWidget):
                       "(keyboard, fans, breathing) are cut, closing over the 10 dB below the mark.", "muted")
         note.setWordWrap(True)
         l.addWidget(note)
+        l.addSpacing(6)
+        lrow = QHBoxLayout(); lrow.setSpacing(12)
+        self.listen = QCheckBox("LISTEN TO MY MIC"); self.listen.setStyleSheet(big)
+        self.listen.toggled.connect(lambda v: self._set("listen", bool(v), True))
+        lrow.addWidget(self.listen); lrow.addSpacing(18)
+        self.listen_volume = QSlider(Qt.Horizontal); self.listen_volume.setRange(0, 100)
+        self.listen_volume.valueChanged.connect(lambda v: self._set("listen_volume", int(v), False))
+        self.listen_value = _label("", "muted"); self.listen_value.setMinimumWidth(70)
+        lrow.addWidget(self.listen_volume, 1); lrow.addWidget(self.listen_value)
+        l.addLayout(lrow)
+        lnote = _label("Hear yourself as others do, after noise suppression, gate and EQ, on Chat's output. "
+                       "Turn the headset's own sidetone off while you use it: that one is the raw mic.", "muted")
+        lnote.setWordWrap(True)
+        l.addWidget(lnote)
 
     def load(self, pr: dict, suppressor: bool):
         self.pr = dict(pr)
-        for w in (self.suppress, self.gate, self.threshold):
+        ws = (self.suppress, self.gate, self.threshold, self.listen, self.listen_volume)
+        for w in ws:
             w.blockSignals(True)
         self.suppress.setChecked(self.pr["suppress"])
         self.gate.setChecked(self.pr["gate"])
         self.threshold.setValue(self.pr["threshold"])
-        for w in (self.suppress, self.gate, self.threshold):
+        self.listen.setChecked(self.pr["listen"])
+        self.listen_volume.setValue(self.pr["listen_volume"])
+        for w in ws:
             w.blockSignals(False)
         self.set_suppressor(suppressor)
         self._show()
@@ -779,6 +796,8 @@ class MicPanel(QWidget):
     def _show(self):
         self.threshold.setEnabled(self.pr["gate"])
         self.value.setText(f"{self.pr['threshold']} dB")
+        self.listen_volume.setEnabled(self.pr["listen"])
+        self.listen_value.setText(f"{self.pr['listen_volume']}%")
         self.meter.threshold = self.pr["threshold"] if self.pr["gate"] else None
         self.meter.update()
 

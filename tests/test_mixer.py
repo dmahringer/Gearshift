@@ -113,6 +113,10 @@ class FakePW:
         text = open(cmd[2]).read()
         ch = re.search(r'node.name = "gearshift_mix_(\w+)', text).group(1)
         self.configs[ch] = text
+        if ch == MX.MONITOR:
+            self.nodes[107] = {"node.name": MX.node_name(ch), "media.class": "Stream/Output/Audio"}
+            self.procs[ch] = Proc()
+            return self.procs[ch]
         if ch == MX.STREAM:
             self.nodes[105] = {"node.name": MX.node_name(ch), "media.class": "Audio/Source"}
             self.nodes[106] = {"node.name": MX.node_name(ch) + ".input", "media.class": "Stream/Input/Audio"}
@@ -161,7 +165,7 @@ def mixer(pw):
 
 def test_mic_processing():
     assert MX.mic_settings({"processing": {"threshold": -200, "gate": 1}}) == \
-        {"suppress": False, "gate": True, "threshold": -80}
+        {"suppress": False, "gate": True, "threshold": -80, "listen": False, "listen_volume": 50}
     fx = {"kind": "mic", "suppress": "/usr/lib/ladspa/librnnoise_ladspa.so", "gate": True, "threshold": -45}
     conf = MX.config("mic", MIC, None, 1.0, fx)
     assert 'type = ladspa name = rn plugin = "/usr/lib/ladspa/librnnoise_ladspa.so" label = noise_suppressor_mono' in conf
@@ -204,6 +208,28 @@ def test_mic_gate_live_suppression_restarts():
     m2 = MX.Mixer(run=pw2.run, popen=pw2.popen, which=lambda t: "/usr/bin/" + t, rnnoise=lambda: None)
     m2.apply(cfg)
     assert "ladspa" not in pw2.configs["mic"] and not m2.status(cfg)["suppressor"]
+
+
+def test_listen_to_the_mic():
+    pw = FakePW()
+    m = mixer(pw)
+    cfg = {"enabled": True, "channels": {"chat": {"device": HEADSET}}}
+    m.apply(cfg)
+    assert MX.MONITOR not in pw.procs
+    cfg["channels"]["mic"] = {"processing": {"listen": True, "listen_volume": 50}}
+    m.apply(cfg)
+    conf = pw.configs[MX.MONITOR]
+    # the processed Mic, played where Chat plays
+    assert 'target.object = "gearshift_mix_mic"' in conf and f'target.object = "{HEADSET}"' in conf
+    assert '"Gain 1" = 0.125' in conf
+    first = pw.procs[MX.MONITOR]
+    cfg["channels"]["mic"]["processing"]["listen_volume"] = 100                 # live
+    m.apply(cfg)
+    assert pw.procs[MX.MONITOR] is first and any('"mon:Gain 1" 1.0' in c[4] for c in pw.calls if c[0] == "pw-cli")
+    assert not any(s["app"] == "monitor" for s in MX.streams(pw.dump()))
+    cfg["channels"]["mic"]["processing"]["listen"] = False
+    m.apply(cfg)
+    assert not first.alive and MX.MONITOR not in m.procs
 
 
 def test_streamer_mode():

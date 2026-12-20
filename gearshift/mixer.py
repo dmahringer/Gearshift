@@ -363,7 +363,7 @@ RNNOISE = "librnnoise_ladspa.so"       # noise-suppression-for-voice (Arch, Fedo
 LADSPA_DIRS = ("~/.ladspa", "~/.local/lib/ladspa", "/usr/lib/ladspa", "/usr/lib64/ladspa",
                "/usr/local/lib/ladspa", "/usr/local/lib64/ladspa", "/usr/lib/x86_64-linux-gnu/ladspa",
                "/usr/lib/aarch64-linux-gnu/ladspa")
-MIC_DEFAULT = {"suppress": False, "gate": False, "threshold": -45}
+MIC_DEFAULT = {"suppress": False, "gate": False, "threshold": -45, "listen": False, "listen_volume": 50}
 GATE_RANGE = (-80, -10)                # dBFS where the gate is fully open; closed 10 dB below
 
 
@@ -385,6 +385,8 @@ def mic_settings(c: dict | None) -> dict:
     out.update({k: v[k] for k in MIC_DEFAULT if isinstance(v, dict) and k in v})
     out["suppress"], out["gate"] = bool(out["suppress"]), bool(out["gate"])
     out["threshold"] = int(max(GATE_RANGE[0], min(GATE_RANGE[1], out["threshold"])))
+    out["listen"] = bool(out["listen"])
+    out["listen_volume"] = int(max(0, min(100, out["listen_volume"])))
     return out
 
 
@@ -435,6 +437,58 @@ def is_mic(fx) -> bool:
 
 def is_spatial(fx) -> bool:
     return bool(fx) and not is_mic(fx)
+
+
+# ---------------------------------------------------------------- listening to your mic
+
+MONITOR = "monitor"
+
+
+def monitor_config(target: str | None, vol: float) -> str:
+    """Software sidetone: the Mic after its processing, back into your headphones, so you
+    hear what others hear (the headset's own sidetone is analog and never sees it)."""
+    target_prop = f'target.object = "{target}"' if target else ""
+    return f"""# written by gearshiftd: listening to the Mic
+context.properties = {{ log.level = 2 }}
+context.spa-libs = {{
+    audio.convert.* = audioconvert/libspa-audioconvert
+    support.*       = support/libspa-support
+}}
+context.modules = [
+    {{ name = libpipewire-module-rt flags = [ ifexists nofail ] }}
+    {{ name = libpipewire-module-protocol-native }}
+    {{ name = libpipewire-module-client-node }}
+    {{ name = libpipewire-module-adapter }}
+    {{ name = libpipewire-module-filter-chain
+        args = {{
+            node.description = "Mic monitor (Gearshift)"
+            media.name = "Mic monitor (Gearshift)"
+            audio.channels = 1
+            audio.position = [ MONO ]
+            filter.graph = {{
+                nodes = [
+                    {{ type = builtin name = mon label = mixer control = {{ "Gain 1" = {vol} }} }}
+                ]
+                inputs = [ "mon:In 1" ]
+                outputs = [ "mon:Out" ]
+            }}
+            capture.props = {{
+                node.name = "{node_name(MONITOR)}.input"
+                target.object = "{node_name("mic")}"
+                node.latency = "256/48000"
+                audio.rate = {RATE}
+            }}
+            playback.props = {{
+                node.name = "{node_name(MONITOR)}"
+                node.passive = true
+                node.latency = "256/48000"
+                audio.rate = {RATE}
+                {target_prop}
+            }}
+        }}
+    }}
+]
+"""
 
 
 # ---------------------------------------------------------------- streamer mode
@@ -949,6 +1003,13 @@ class Mixer:
                 continue
             self._start(ch, target, shape, want[ch], dump)
             started.append(ch)
+        mon = self.monitor_wanted(cfg, dump)
+        cur = self.procs.get(MONITOR)
+        if mon is None:
+            self._kill(MONITOR)
+        elif not cur or cur["proc"].poll() is not None or cur["target"] != mon[0]:
+            self._start_monitor(mon)
+            started.append(MONITOR)
         stream = self.stream_wanted(cfg)
         if stream is None:
             self._kill(STREAM)
@@ -964,7 +1025,38 @@ class Mixer:
                 self._set_default("default.configured.audio.source", node_name("mic"))
         self._update(want)
         self._update_stream(stream)
+        self._update_monitor(mon)
         self.route(cfg.get("apps") or {})
+
+    def monitor_wanted(self, cfg: dict, dump: list):
+        """(output device, gain) to hear your own Mic on, or None. It plays where Chat plays:
+        that's the headset you talk into."""
+        pr = channel_settings(cfg, "mic")["processing"]
+        if not pr["listen"]:
+            return None
+        return self.device_for(cfg, "chat", dump), gain(pr["listen_volume"])
+
+    def _start_monitor(self, want) -> None:
+        self._kill(MONITOR)
+        fd, path = tempfile.mkstemp(prefix="gearshift-mixer-monitor-", suffix=".conf",
+                                    dir=os.environ.get("XDG_RUNTIME_DIR") or None)
+        with os.fdopen(fd, "w") as f:
+            f.write(monitor_config(*want))
+        proc = self.popen(["pipewire", "-c", path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs[MONITOR] = {"proc": proc, "path": path, "target": want[0], "spatial": False}
+        self.applied[MONITOR] = want
+        log.info("mixer: listening to the Mic on %s", want[0])
+
+    def _update_monitor(self, want) -> None:
+        if want is None or MONITOR not in self.procs or self.applied.get(MONITOR) == want:
+            return
+        nid = node_id(self.dump(), node_name(MONITOR))
+        if nid is None:
+            return
+        r = self.run(["pw-cli", "set-param", str(nid), "Props", f'{{ params = [ "mon:Gain 1" {want[1]} ] }}'],
+                     capture_output=True, timeout=5)
+        if not r.returncode:
+            self.applied[MONITOR] = want
 
     def _fallback(self, dump: list, media_class: str) -> str | None:
         """The device to use when none is picked: the default one from before the mixer."""

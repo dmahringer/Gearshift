@@ -161,6 +161,11 @@ def test_mic_processing_panel(window):
     # no plugin installed: say how to get it, and don't offer it
     mic.set_suppressor(False)
     assert not mic.suppress.isEnabled() and "noise-suppression-for-voice" in mic.suppress_note.text()
+    assert not mic.listen.isChecked() and not mic.listen_volume.isEnabled()
+    mic.listen.setChecked(True)
+    mic.listen_volume.setValue(70)
+    assert m["channels"]["mic"]["processing"]["listen"] is True
+    assert m["channels"]["mic"]["processing"]["listen_volume"] == 70 and mic.listen_value.text() == "70%"
     # the demo's levels reach the mic meter while the Mic tab is open
     assert mic.meter.db == -24
     assert p.channels["game"].mic is None

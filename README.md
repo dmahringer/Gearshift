@@ -61,7 +61,8 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   the channel becomes a 7.1 output that is mixed down in *headphone* or *speaker* mode, tuned
   between *Performance* and *Immersion* (room reflections) and by distance, and you can drag the
   virtual speakers around your head. The Mic gets **noise suppression** (RNNoise, needs the
-  `noise-suppression-for-voice` plugin) and a **noise gate** set against a live level meter.
+  `noise-suppression-for-voice` plugin), a **noise gate** set against a live level meter, and
+  *Listen to my mic* to hear yourself after all of that (a software sidetone).
   Every strip has a **level meter**, and **streamer mode** adds a second set of sliders for a
   separate stream mix, *Stream (Gearshift)*, to pick in OBS. Open it with **MIXER** at the top
   of the window.
