@@ -507,7 +507,8 @@ SYSTEM = [
 ]
 BUTTON_LABELS = {"BTN_LEFT": "Left click", "BTN_RIGHT": "Right click", "BTN_MIDDLE": "Wheel click",
                  "BTN_SIDE": "Back", "BTN_EXTRA": "Forward", "MR": "MR"}
-MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE", "BTN_SIDE", "BTN_EXTRA"]
+MOUSE_BASE = ["BTN_LEFT", "BTN_RIGHT", "BTN_MIDDLE"]
+SIDE_BUTTONS = ["BTN_SIDE", "BTN_EXTRA"]
 # Mice whose extra buttons we know: (part of the device name, [(evdev name, label), ...]).
 # Input nodes declare 16 buttons whatever the mouse has, so these can't come from evdev.
 MODEL_BUTTONS = [
@@ -537,14 +538,16 @@ def _code(name: str) -> int:
 
 
 def button_list(dev: dict, assigned: set[str]) -> list[str]:
-    """Only buttons that really exist: the standard five on a mouse, G-keys on a keyboard,
-    plus anything that has been pressed (seen) or already has an assignment."""
+    """Only buttons that really exist: left, right and wheel click on a mouse, back and
+    forward if the mouse says it has them, G-keys on a keyboard, plus anything that has been pressed (seen) or already has an assignment."""
     caps = [n for n in dev.get("button_names", []) if isinstance(n, str)]
     seen = [n for n in dev.get("seen_buttons", []) if isinstance(n, str)]
     gkeys = [f"G{i + 1}" for i in range(dev.get("gkeys", 0) or 0)]
     names: list[str] = []
     if dev.get("kind") not in ("keyboard", "numpad", "headset"):
-        names += [n for n in MOUSE_BASE if n in caps or not caps]
+        side = dev.get("side_buttons", SIDE_BUTTONS)
+        names += [n for n in MOUSE_BASE + SIDE_BUTTONS
+                  if (n in caps or not caps) and (n in MOUSE_BASE or n in side)]
         names += [n for n, _ in model_buttons(dev) if n not in names]
     names += gkeys
     if gkeys and dev.get("mr_key"):
@@ -749,6 +752,7 @@ class AssignView(QWidget):
             dev = dict(dev, seen_buttons=list(dev.get("seen_buttons", [])) + [keep])
         names = button_list(dev, assigned)
         self.names = names
+        self.art.set_buttons(names)
         nbanks = min(dev.get("mkeys", 0) or 0, len(self.bank_btns)) if dev.get("gkeys") else 0
         if self.uid != getattr(self, "_bank_uid", None):     # a new device: start on its active bank
             self._bank_uid = self.uid

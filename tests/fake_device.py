@@ -85,6 +85,8 @@ class FakeMouse:
             self.effects_set.append(bytes(p[:13]))
         elif fid == 0x8100 and fn == 1:
             self.mode = p[0]
+        elif fid == 0x8100 and fn == 0:
+            out[5] = getattr(self, "button_count", 0)
         elif fid == 0x8100 and fn == 2:
             out[0] = self.mode
         elif fid == 0x0003 and fn == 0:
@@ -118,8 +120,10 @@ class FakeMouse:
             self.mkey_leds = p[0]
         elif fid == 0x8030 and fn == 0:
             self.mr_led = p[0]
-        elif fid == 0x1B04 and fn == 0:
-            out[0] = 0
+        elif fid in (0x1B00, 0x1B04) and fn == 0:
+            out[0] = len(getattr(self, "cids", []))
+        elif fid in (0x1B00, 0x1B04) and fn == 1:
+            out[0:2] = struct.pack(">H", self.cids[p[0]])
         elif fid == 0x8110 and fn == 0:
             out[0] = len(self.spy_map)
         elif fid == 0x8110 and fn in (1, 2):
