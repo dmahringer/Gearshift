@@ -1,4 +1,4 @@
-"""Raw HID reports over Linux hidraw or macOS HIDAPI.
+"""Raw HID reports over Linux hidraw, or HIDAPI on macOS and Windows.
 
 HID++ reports:
   short      0x10  7 bytes   [0x10, dev, feat, fn<<4|swid, p0, p1, p2]
@@ -31,7 +31,7 @@ def _trace(direction: str, path: str, data: bytes) -> None:
 
 @dataclass
 class HidrawInfo:
-    path: str            # Linux device node or macOS HIDAPI path
+    path: str            # Linux device node or HIDAPI path (Windows: one per collection, joined)
     vid: int
     pid: int
     name: str
@@ -83,6 +83,9 @@ def _dj_parent(sysdev: str) -> str:
 def enumerate_hidraw(vendor: int = LOGITECH_VID) -> list[HidrawInfo]:
     if sys.platform == "darwin":
         from .macos import enumerate_devices
+        return enumerate_devices(vendor)
+    if sys.platform == "win32":
+        from .windows import enumerate_devices
         return enumerate_devices(vendor)
     out: list[HidrawInfo] = []
     base = "/sys/class/hidraw"
@@ -153,6 +156,9 @@ class HidrawTransport:
         self.report_ids = frozenset(report_ids if report_ids is not None else REPORT_SIZES)
         if sys.platform == "darwin":
             from .macos import HidConnection
+            self._connection = HidConnection(path, hidpp=report_ids is None)
+        elif sys.platform == "win32":
+            from .windows import HidConnection
             self._connection = HidConnection(path, hidpp=report_ids is None)
         else:
             self._connection = _LinuxHidConnection(path)

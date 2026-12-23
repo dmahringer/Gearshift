@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from . import features as F
 from .device import DIRECT, FeatureMissing, HidppDevice, HidppError
 from .transport import REPORT_SHORT, HidrawInfo, HidrawTransport, _dj_parent, enumerate_hidraw
-from ..paths import MACOS
+from ..paths import BUNDLED, WINDOWS
 
 log = logging.getLogger(__name__)
 
@@ -61,7 +61,19 @@ class GDevice:
         if not self.spy_mapping:
             return
         self.spy_mapping = F.spy_mapping(self.hid, len(self.spy_mapping))
-        self.spy_only = F.spy_only_buttons(self.spy_mapping, self.button_names)
+        self.spy_only = [self.spy_name(int(n[len(F.SPY_PREFIX):]))
+                         for n in F.spy_only_buttons(self.spy_mapping, self.button_names)]
+
+    def spy_name(self, n: int) -> str:
+        """What to call physical button n when the spy reports it. Windows has no mouse
+        buttons beyond the fifth, so there the spy is their normal way in and they get the
+        names Linux gives them: same labels, and profiles work on both."""
+        if WINDOWS and n <= len(self.spy_mapping):
+            hid = self.spy_mapping[n - 1] or n
+            if 1 <= hid <= 16:
+                from ..remap import name_of
+                return name_of(0x110 + hid - 1)
+        return f"{F.SPY_PREFIX}{n}"
 
     def caps_dict(self) -> dict:
         return {
@@ -168,10 +180,17 @@ class DeviceManager:
         except (HidppError, FeatureMissing, TimeoutError, OSError):
             pass
         self.probe_features(g)
-        if info.path.startswith("/dev/"):
-            g.evdev_paths = evdev_nodes_for(info.path)
+        if WINDOWS or info.path.startswith("/dev/"):
+            if WINDOWS:
+                from ..winput import input_ids
+                g.evdev_paths = input_ids(info, g.kind)
+            else:
+                g.evdev_paths = evdev_nodes_for(info.path)
             try:
-                from ..remap import button_names_for
+                if WINDOWS:
+                    from ..winput import button_names_for
+                else:
+                    from ..remap import button_names_for
                 g.button_names = button_names_for(g.evdev_paths)
             except Exception:
                 pass
@@ -331,7 +350,7 @@ class DeviceManager:
         except OSError as e:
             log.warning("cannot open %s: %s", info.path, e)
             return None, False
-        if info.long_only or (MACOS and info.bus == "bluetooth"):
+        if info.long_only or (BUNDLED and info.bus == "bluetooth"):
             t.long_only = True     # HidppDevice then sends only long reports
         self.transports[info.path] = t
         self.infos[info.path] = info

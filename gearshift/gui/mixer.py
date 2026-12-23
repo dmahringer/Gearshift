@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QComb
 
 from .. import mixer as MX
 from ..config import DEFAULT_CONFIG
+from ..paths import BUNDLED
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 
 OUTPUTS = MX.OUTPUTS
@@ -834,7 +835,8 @@ class MixerPage(QWidget):
         on = bool(m["enabled"]) and avail
         self.enabled.setEnabled(avail)
         if not avail:
-            self.note.setText("The mixer needs PipeWire (pipewire, pw-dump, pw-cli and pw-metadata).")
+            self.note.setText("The mixer needs PipeWire, so it is only available on Linux." if BUNDLED else
+                              "The mixer needs PipeWire (pipewire, pw-dump, pw-cli and pw-metadata).")
         elif not m["enabled"]:
             self.note.setText("Switch the mixer on to get Game, Chat, Media and Aux outputs and a Mic input, each "
                               "with its own device, volume and equalizer. Works with any headset or speakers.")

@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QWidget
 from . import pictures
 from .theme import ACCENT, MUTED, TEXT
 from ..config import key_base
+from ..paths import WINDOWS
 
 ANIMATED = {"breathing", "cycle", "pulse", "ripple"}
 
@@ -150,6 +151,11 @@ def system_layout() -> str:
     env = os.environ.get("XKB_DEFAULT_LAYOUT")
     if env:
         return env.split(",")[0]
+    if WINDOWS:
+        import ctypes
+        language = ctypes.windll.user32.GetKeyboardLayout(0) & 0xFFFF
+        # only US-style layouts lack the ISO key; German has its own legends
+        return "de" if language & 0x3FF == 0x07 else "us" if language == 0x0409 else "iso"
     for path, key in (("/etc/X11/xorg.conf.d/00-keyboard.conf", "XkbLayout"), ("/etc/vconsole.conf", "KEYMAP"),
                       (os.path.expanduser("~/.config/hypr/hyprland.conf"), "kb_layout"),
                       (os.path.expanduser("~/.config/kxkbrc"), "LayoutList")):

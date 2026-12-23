@@ -1,8 +1,10 @@
 """gearshift - the GUI."""
 from __future__ import annotations
 
+import getpass
 import os
 import sys
+import time
 
 from PySide6.QtCore import QSettings, QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon
@@ -10,6 +12,7 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
                                QPushButton, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget)
 
+from ..paths import BUNDLED, LOG_PATH, WINDOWS
 from . import pictures
 from .mixer import MixerPage
 from .pages import DevicePage, HomePage, ProfilesPage, label
@@ -27,7 +30,36 @@ def app_icon() -> QIcon:
 
 
 def instance_key() -> str:
-    return f"gearshift-gui-{os.getuid()}" + ("-demo" if "--demo" in sys.argv else "")
+    user = os.getuid() if hasattr(os, "getuid") else getpass.getuser()
+    return f"gearshift-gui-{user}" + ("-demo" if "--demo" in sys.argv else "")
+
+
+def autostart() -> QSettings:
+    """The user's list of programs to start at sign-in; the installer writes the same entry."""
+    return QSettings(r"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run", QSettings.NativeFormat)
+
+
+def set_autostart(on: bool) -> None:
+    if on:
+        autostart().setValue("Gearshift", f'"{sys.executable}" --hidden')
+    else:
+        autostart().remove("Gearshift")
+
+
+def quit_running() -> None:
+    """Close the running Gearshift and wait for it to hand the devices back, so the installer
+    can replace or remove the files."""
+    sock = QLocalSocket()
+    sock.connectToServer(instance_key())
+    if sock.waitForConnected(300):
+        sock.write(b"quit\n"); sock.flush(); sock.waitForBytesWritten(300)
+        sock.waitForDisconnected(10000)
+    if WINDOWS:
+        from ..ipc import windows_service_running
+        end = time.monotonic() + 10
+        while windows_service_running() and time.monotonic() < end:
+            time.sleep(0.1)
+        time.sleep(0.5)             # the processes themselves are gone a moment later
 
 
 class MainWindow(QMainWindow):
@@ -61,6 +93,11 @@ class MainWindow(QMainWindow):
         self.tray_action.setChecked(self.settings.value("close_to_tray", True, type=bool))
         self.tray_action.toggled.connect(lambda on: self.settings.setValue("close_to_tray", on))
         menu.addSeparator(); menu.addAction(self.tray_action)
+        if WINDOWS and getattr(sys, "frozen", False):
+            a = QAction("Start with Windows", self, checkable=True)
+            a.setChecked(bool(autostart().value("Gearshift")))
+            a.toggled.connect(set_autostart)
+            menu.addAction(a)
         a = QAction("Show real device pictures (downloads them)", self, checkable=True)
         a.setChecked(pictures.library().enabled)
         a.toggled.connect(self.set_pictures)
@@ -74,7 +111,9 @@ class MainWindow(QMainWindow):
         t.addWidget(self.mixer_btn); t.addWidget(gear)
         v.addWidget(top)
 
-        self.banner = QLabel("Can't reach the Gearshift service. See why with:  systemctl --user status gearshiftd   "
+        self.banner = QLabel(f"Can't reach the Gearshift service. If this doesn't go away, restart Gearshift. "
+                             f"Log: {LOG_PATH}" if BUNDLED else
+                             "Can't reach the Gearshift service. See why with:  systemctl --user status gearshiftd   "
                              "(start it with:  systemctl --user enable --now gearshiftd)")
         self.banner.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.banner.setObjectName("offline"); self.banner.setAlignment(Qt.AlignCenter); self.banner.hide()
@@ -208,7 +247,7 @@ class MainWindow(QMainWindow):
         self.errbar.setVisible(bool(errs) and not self.store.offline)
         if errs:
             self.errbar.setText("The service hit a problem (it keeps running): " + errs[-1] +
-                                "\nFull log:  journalctl --user -u gearshiftd -n 50")
+                                f"\nFull log:  {LOG_PATH or 'journalctl --user -u gearshiftd -n 50'}")
         editing = self.store.profile
         active = st.get("profile")
         self.profile_btn.setText(f"{editing.upper()}  ")
@@ -285,7 +324,13 @@ def main(*, client_factory=None, on_quit=None):
     ap = argparse.ArgumentParser(prog="gearshift")
     ap.add_argument("--demo", action="store_true", help="run against fake devices (no daemon needed)")
     ap.add_argument("--hidden", action="store_true", help="start in the tray (e.g. for autostart)")
+    ap.add_argument("--quit", action="store_true", help="close the running Gearshift")
     args, rest = ap.parse_known_args()
+    if args.quit:
+        return quit_running()
+    if WINDOWS:                              # a taskbar button of its own, with our icon
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("dmahringer.Gearshift")
     app = QApplication([sys.argv[0]] + rest)
     app.setApplicationName("Gearshift")
     app.setDesktopFileName("gearshift")
@@ -316,6 +361,10 @@ def main(*, client_factory=None, on_quit=None):
         conn = server.nextPendingConnection()
         if conn:
             conn.disconnected.connect(conn.deleteLater)
+            if conn.bytesAvailable() or conn.waitForReadyRead(300):
+                if bytes(conn.readAll()).startswith(b"quit"):
+                    w.quit()
+                    return
             w.bring_up()
     server.newConnection.connect(on_second_launch)
     if not (args.hidden and w.tray):

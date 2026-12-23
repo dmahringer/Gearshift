@@ -9,6 +9,7 @@ from PySide6.QtGui import (QBrush, QColor, QConicalGradient, QFont, QIcon, QLine
 from PySide6.QtWidgets import (QLineEdit, QListWidget, QListWidgetItem, QSizePolicy, QVBoxLayout,
                                QWidget)
 
+from ..paths import BUNDLED, WINDOWS
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 
 # ------------------------------------------------------------------ icons
@@ -292,7 +293,11 @@ class Swatch(QWidget):
 def evdev_name(scancode: int) -> str | None:
     """Qt on Linux reports nativeScanCode = evdev keycode + 8 (XKB), layout-independent."""
     from ..evdev_lite import ecodes as e
-    n = e.KEY.get(scancode - 8)
+    if WINDOWS:                                 # there it is the keyboard's scan code
+        from ..scancodes import code_from
+        n = e.KEY.get(code_from(0, scancode, bool(scancode & 0x100)))
+    else:
+        n = e.KEY.get(scancode - 8)
     return n[0] if isinstance(n, (list, tuple)) else n
 
 
@@ -314,9 +319,9 @@ def pretty_key(name: str) -> str:
         sign = {"SLASH": "/", "ASTERISK": "*", "MINUS": "-", "PLUS": "+", "DOT": ".", "EQUAL": "="}
         return "Num " + sign.get(n[2:], n[2:].title())
     return {"LEFTCTRL": "Ctrl", "RIGHTCTRL": "RCtrl", "LEFTSHIFT": "Shift", "RIGHTSHIFT": "RShift",
-            "LEFTALT": "Alt", "RIGHTALT": "AltGr", "LEFTMETA": "Super", "PLAYPAUSE": "Play/Pause",
+            "LEFTALT": "Alt", "RIGHTALT": "AltGr", "LEFTMETA": "Win" if WINDOWS else "Super", "PLAYPAUSE": "Play/Pause",
             "NEXTSONG": "Next track", "PREVIOUSSONG": "Previous track", "VOLUMEUP": "Volume up",
-            "VOLUMEDOWN": "Volume down", "RIGHTMETA": "RSuper", "COMPOSE": "Menu", "SYSRQ": "Print",
+            "VOLUMEDOWN": "Volume down", "RIGHTMETA": "RWin" if WINDOWS else "RSuper", "COMPOSE": "Menu", "SYSRQ": "Print",
             "KBDILLUMTOGGLE": "Brightness", "MUTE": "Mute", "SIDE": "Back", "EXTRA": "Forward",
             "ESC": "Esc", "CAPSLOCK": "Caps Lock", "SCROLLLOCK": "Scroll Lock", "NUMLOCK": "Num Lock",
             "PAGEUP": "Page Up", "PAGEDOWN": "Page Down", "102ND": "ISO key (left of Z)",
@@ -367,7 +372,8 @@ class KeyCapture(QLineEdit):
             self.setToolTip("")
         else:
             if "error" in r:            # a service from before 0.7.0 doesn't know record_start
-                why = "the service is older than this window, restart it: systemctl --user restart gearshiftd"
+                why = "the service is older than this window, restart " + (
+                    "Gearshift" if BUNDLED else "it: systemctl --user restart gearshiftd")
             else:
                 why = r.get("reason") or "the service isn't running"
             self.setToolTip("Shortcuts you press here also reach the desktop: " + why)

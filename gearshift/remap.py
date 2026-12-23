@@ -19,6 +19,9 @@ from .evdev_lite import InputDevice, UInput, ecodes as e
 
 log = logging.getLogger(__name__)
 
+# Windows opens a console window for every command unless told not to
+NO_CONSOLE = {"creationflags": subprocess.CREATE_NO_WINDOW} if hasattr(subprocess, "CREATE_NO_WINDOW") else {}
+
 ALL_KEYS = [c for c in e.keys if isinstance(c, int) and c < e.BTN_MISC]
 ALL_BUTTONS = list(range(e.BTN_MOUSE, e.BTN_TASK + 1))
 
@@ -98,7 +101,7 @@ class MacroRunner:
                 elif "tap" in st:
                     c = code_of(st["tap"]); self.out.key(c, 1); self.out.key(c, 0)
                 elif "cmd" in st:
-                    subprocess.Popen(st["cmd"], shell=True, start_new_session=True)
+                    subprocess.Popen(st["cmd"], shell=True, start_new_session=True, **NO_CONSOLE)
         finally:
             for c in held:  # never leave a key stuck down
                 self.out.key(c, 0)
@@ -227,7 +230,7 @@ class DeviceHook:
 class Remapper:
     def __init__(self, get_macro, on_special):
         """on_special(uid, action_type, pressed) handles dpi_* and profile_cycle."""
-        self.out = Output()
+        self.out = self._output()
         self.macros = MacroRunner(self.out, get_macro)
         self.on_special = on_special
         self.on_press = None        # set by the daemon: on_press(uid, button_name)
@@ -239,6 +242,9 @@ class Remapper:
         self.shift: dict[str, bool] = {}
         self.active: dict[tuple[str, str], dict] = {}   # (uid, button) -> action used at press
         self._lock = threading.Lock()
+
+    def _output(self):
+        return Output()
 
     def configure(self, uid: str, evdev_paths: list[str], assignments: dict, shifted: dict) -> None:
         with self._lock:
@@ -344,7 +350,7 @@ class Remapper:
             elif t == "command":
                 if pressed and a.get("cmd"):
                     subprocess.Popen(shlex.split(a["cmd"]) if a.get("argv") else a["cmd"],
-                                     shell=not a.get("argv"), start_new_session=True)
+                                     shell=not a.get("argv"), start_new_session=True, **NO_CONSOLE)
             elif t == "gshift":
                 self.shift[uid] = pressed
             else:

@@ -1,10 +1,10 @@
-"""Entrypoint for the macOS bundle, which contains both app and service."""
+"""Entrypoint for the macOS and Windows apps, which contain both window and service."""
 import logging
 import os
 import subprocess
 import sys
 
-from gearshift.paths import MACOS
+from gearshift.paths import BUNDLED
 
 
 def _start_service():
@@ -13,9 +13,11 @@ def _start_service():
     args = ["--service"] if getattr(sys, "frozen", False) else ["-m", "gearshift.daemon"]
     try:
         os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-        with open(LOG_PATH, "ab") as log:
+        full = os.path.exists(LOG_PATH) and os.path.getsize(LOG_PATH) > 1 << 20
+        with open(LOG_PATH, "wb" if full else "ab") as log:       # nothing else rotates it
             return subprocess.Popen([sys.executable, *args, "--managed"], stdin=subprocess.PIPE,
-                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         logging.getLogger(__name__).exception("Could not start the Gearshift service")
         return None
@@ -29,7 +31,7 @@ def main():
 
     from gearshift.gui.app import main as gui_main
 
-    if not MACOS:
+    if not BUNDLED:
         return gui_main()
 
     from gearshift.ipc import Client

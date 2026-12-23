@@ -6,10 +6,14 @@ Only the parts Gearshift uses are implemented.
 """
 from __future__ import annotations
 
-import fcntl
 import os
 import struct
 import types
+
+try:
+    import fcntl
+except ImportError:      # Windows: only the key names (ecodes) are used there
+    fcntl = None
 
 from ._codes import CODES
 

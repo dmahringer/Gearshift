@@ -7,7 +7,7 @@ TEXT = "#E8E9EB"
 MUTED = "#8B9099"
 
 QSS = f"""
-* {{ font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif; color: {TEXT}; }}
+* {{ font-family: "Inter", "Noto Sans", "DejaVu Sans", "Segoe UI", sans-serif; color: {TEXT}; }}
 QMainWindow, QWidget#root {{ background: {BG}; }}
 QWidget#topbar {{ background: {BG}; border-bottom: 1px solid {LINE}; }}
 QWidget#rail {{ background: {PANEL}; border-right: 1px solid {LINE}; }}

@@ -1,0 +1,50 @@
+name: windows
+on:
+  push:
+  pull_request:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      GEARSHIFT_PYTHON: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e .[windows-build] pytest
+      - run: python -m pytest -q tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+      - name: Install Inno Setup
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - run: packaging\windows\build.ps1
+      - name: Install, use, update and uninstall it
+        run: packaging\windows\smoke_test.ps1 -Screenshot "$env:GITHUB_WORKSPACE\dist\window.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Gearshift-Windows
+          path: |
+            dist/*-Setup.exe
+            dist/window.png
+  # a published release gets the installer attached
+  release:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Gearshift-Windows
+      - run: gh release upload "$TAG" *-Setup.exe --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

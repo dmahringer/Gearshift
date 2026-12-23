@@ -26,7 +26,7 @@ from .hidpp import features as F
 from .hidpp.device import FeatureMissing, HidppError
 from .hidpp.manager import DeviceManager, GDevice
 from .hidpp.transport import enumerate_hidraw
-from .paths import MACOS, SOCKET_PATH
+from .paths import BUNDLED, LINUX_TOOLS, LOG_PATH, MACOS, SOCKET_PATH, WINDOWS
 from .steelseries import VID as STEELSERIES_VID, NovaProWireless, SteelSeriesManager
 
 log = logging.getLogger("gearshiftd")
@@ -78,13 +78,19 @@ class Daemon:
         self.remapper = None
         if remap:
             try:
-                from .remap import Remapper
+                if WINDOWS:
+                    from .winput import WindowsRemapper as Remapper
+                else:
+                    from .remap import Remapper
                 self.remapper = Remapper(self.cfg.macro, self._special)
                 self.remapper.on_press = self._on_press
             except Exception as ex:  # no /dev/uinput access etc.
                 log.error("button remapping disabled: %s", ex)
         try:
-            from .remap import ButtonSpy
+            if WINDOWS:
+                from .winput import WindowsButtonSpy as ButtonSpy
+            else:
+                from .remap import ButtonSpy
             self.spy = ButtonSpy(self._on_press)
         except Exception as ex:
             log.warning("press-to-select disabled: %s", ex)
@@ -95,7 +101,7 @@ class Daemon:
         except Exception:
             self.updates = None
         from .softeq import SoftEq
-        which = (lambda _tool: None) if MACOS else shutil.which
+        which = shutil.which if LINUX_TOOLS else (lambda _tool: None)      # the PipeWire tools
         self.softeq = SoftEq(which=which)
         from .chatmix import ChatMix
         self.chatmix = ChatMix(which=which)
@@ -221,7 +227,8 @@ class Daemon:
         old = self.gkey_state.pop(uid + ":spy", 0)
         for bit in range(16):
             if old & (1 << bit) and self.remapper:
-                self.remapper.dispatch(uid, f"{F.SPY_PREFIX}{bit + 1}", 0)
+                g = self.mgr.devices.get(uid)
+                self.remapper.dispatch(uid, g.spy_name(bit + 1) if g else f"{F.SPY_PREFIX}{bit + 1}", 0)
 
     def _forget_spy(self, uid: str) -> None:
         """Device gone: the spy dies with the link, and starts again when it is back."""
@@ -234,7 +241,7 @@ class Daemon:
         for bit in range(16):
             if not (mask ^ old) & (1 << bit):
                 continue
-            name, down = f"{F.SPY_PREFIX}{bit + 1}", 1 if mask & (1 << bit) else 0
+            name, down = g.spy_name(bit + 1), 1 if mask & (1 << bit) else 0
             if name not in g.spy_only:
                 continue          # evdev delivers this one: handled there, never twice
             if down:
@@ -756,6 +763,8 @@ class Daemon:
             return {"ok": False, "reason": "button remapping is off (--no-remap)"}
         devs = list(self.mgr.devices.values())
         kbds = {g.uid: g.evdev_paths for g in devs if g.kind in ("keyboard", "numpad") and g.evdev_paths}
+        if WINDOWS:
+            kbds = {"any": ["any keyboard"]}      # hooks see them all, no Logitech one needed
         if not kbds:
             boards = [g.name for g in devs if g.kind in ("keyboard", "numpad")]
             reason = (f"no input device found for {', '.join(boards)}" if boards
@@ -830,7 +839,10 @@ class Daemon:
         with self.lock:
             if self.stopping:
                 return
-            if MACOS:
+            if WINDOWS:
+                from .hidpp.windows import snapshot
+                snap = snapshot()
+            elif MACOS:
                 snap = tuple(i.path for i in enumerate_hidraw() + enumerate_hidraw(STEELSERIES_VID))
             else:
                 snap = tuple(sorted(os.listdir("/sys/class/hidraw"))) if os.path.isdir("/sys/class/hidraw") else ()
@@ -1017,7 +1029,7 @@ class Daemon:
             devs.append(d)
         for ssd in list(self.ss.devices.values()):
             d = ssd.caps_dict()
-            if MACOS:
+            if not LINUX_TOOLS:
                 d["audio"]["chatmix"] = False
             d["battery"] = self.battery.get(ssd.uid)
             d["dpi_index"] = 0
@@ -1085,6 +1097,10 @@ class Daemon:
 
     def bind(self) -> socket.socket:
         directory = os.path.dirname(SOCKET_PATH)
+        if WINDOWS:
+            from .ipc import windows_listen
+            srv, self._token, self._socket_lock = windows_listen(SOCKET_PATH)
+            return srv
         if MACOS:
             import fcntl
             import stat
@@ -1113,7 +1129,12 @@ class Daemon:
 
     def accept_loop(self, srv: socket.socket) -> None:
         while True:
-            conn, _ = srv.accept()
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                if self.stopping:
+                    return
+                raise
             threading.Thread(target=self._client, args=(conn,), daemon=True).start()
 
     def serve(self) -> None:
@@ -1129,6 +1150,10 @@ class Daemon:
 
     def _client(self, conn: socket.socket) -> None:
         with conn, conn.makefile("rwb") as f:
+            if WINDOWS:
+                from .ipc import token_ok
+                if not token_ok(conn, f, self._token):
+                    return
             for line in f:
                 try:
                     resp = self.handle(json.loads(line))
@@ -1145,11 +1170,14 @@ def main() -> None:
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--no-remap", action="store_true", help="don't touch buttons (no evdev/uinput)")
     ap.add_argument("--probe", action="store_true", help="list devices and what they support, then exit")
-    ap.add_argument("--app-detection", choices=["macos"] if MACOS else ["hyprland", "kwin", "games"],
+    ap.add_argument("--app-detection", choices=["macos"] if MACOS else ["windows"] if WINDOWS else ["hyprland", "kwin", "games"],
                     help="force how the app in front is detected (default: automatic)")
-    if MACOS:
+    if BUNDLED:
         ap.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if sys.stderr is None:                  # Windows: started without a console or a log file
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        sys.stdout = sys.stderr = open(LOG_PATH, "a", encoding="utf-8", buffering=1)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.probe:
@@ -1158,7 +1186,7 @@ def main() -> None:
         mgr = DeviceManager()
         for g in mgr.scan():
             print(json.dumps(g.caps_dict(), indent=2))
-            if not MACOS:
+            if not BUNDLED:
                 print("  evdev:", g.evdev_paths)
             if g.spy_mapping:   # 0x8110: which HID button each physical button sends (0 = none)
                 print("  button spy mapping:", g.spy_mapping, " not in evdev:", g.spy_only or "-")
@@ -1172,7 +1200,7 @@ def main() -> None:
             print("  headset:", "on" if d.online else "off",
                   f"battery {b.percent} % (spare {b.spare} %){' charging' if b.charging else ''}" if b else "")
         if not mgr.devices and not ss.devices:
-            print("No supported devices answered." if MACOS else
+            print("No supported devices answered." if BUNDLED else
                   "No HID++ devices answered. Check the udev rule / permissions (ls -l /dev/hidraw*).")
         sys.stdout.flush()
         os._exit(0)
@@ -1183,7 +1211,7 @@ def main() -> None:
         shutdown.set()
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
-    if MACOS:
+    if BUNDLED:
         d.updates = None
         if args.managed:
             def wait_for_parent():
@@ -1215,7 +1243,8 @@ def main() -> None:
     log.info("gearshiftd ready, %d device(s)", len(d.mgr.devices))
     if MACOS:
         guarded("app detection", lambda: d.watcher.run_macos(shutdown))
-    shutdown.wait()
+    while not shutdown.wait(1 if WINDOWS else None):
+        pass                                # Windows only looks at Ctrl+C between waits
     with d.lock:
         d.stopping = True
         d.restore_devices()
@@ -1225,6 +1254,9 @@ def main() -> None:
         if MACOS:
             os.unlink(SOCKET_PATH)
             d._socket_lock.close()
+        elif WINDOWS:
+            from .ipc import windows_unlisten
+            windows_unlisten(SOCKET_PATH, d._socket_lock)
 
 
 if __name__ == "__main__":
