@@ -42,9 +42,10 @@ class FeatureMissing(Exception):
 class HidppDevice:
     """One logical HID++ 2.0 device (a mouse, keyboard, headset ...)."""
 
-    def __init__(self, transport: HidrawTransport, index: int = DIRECT):
+    def __init__(self, transport: HidrawTransport, index: int = DIRECT, *, long_reports: bool = False):
         self.t = transport
         self.index = index
+        self.long_reports = long_reports
         self._features: dict[int, int] = {0x0000: 0}   # feature id -> feature index
         self._versions: dict[int, int] = {}
         self._lock = threading.Lock()
@@ -53,7 +54,7 @@ class HidppDevice:
     # -- low level ---------------------------------------------------------
     def _send(self, feat_index: int, fn: int, params: bytes, long: bool, timeout: float) -> bytes:
         fnsw = ((fn & 0x0F) << 4) | SW_ID
-        if not long and len(params) <= 3 and not getattr(self.t, "long_only", False):
+        if not (long or self.long_reports or getattr(self.t, "long_only", False)) and len(params) <= 3:
             pkt = bytes([REPORT_SHORT, self.index, feat_index, fnsw]) + params.ljust(3, b"\0")
         else:
             pkt = bytes([REPORT_LONG, self.index, feat_index, fnsw]) + params[:16].ljust(16, b"\0")

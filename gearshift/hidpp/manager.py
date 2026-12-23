@@ -17,12 +17,14 @@ from dataclasses import asdict, dataclass, field
 from . import features as F
 from .device import DIRECT, FeatureMissing, HidppDevice, HidppError
 from .transport import REPORT_SHORT, HidrawInfo, HidrawTransport, _dj_parent, enumerate_hidraw
+from ..paths import MACOS
 
 log = logging.getLogger(__name__)
 
 NOTIF_LINK = 0x41          # receiver: device connected / disconnected
 REG_NOTIFICATIONS = 0x00   # receiver register: which notifications to send
 REG_CONNECTIONS = 0x02     # receiver register: writing 0x02 re-announces connected devices
+BOLT_RECEIVER = 0xC548
 
 
 @dataclass
@@ -131,9 +133,18 @@ class DeviceManager:
 
     # ------------------------------------------------------------------ probing
     def _probe(self, t, info: HidrawInfo, index: int, timeout: float = 1.0) -> GDevice | None:
-        dev = HidppDevice(t, index)
+        # Bolt receiver registers use short reports. The paired devices can
+        # require long reports even for requests with three or fewer parameters.
+        bolt_slot = info.pid == BOLT_RECEIVER and index != DIRECT
+        dev = HidppDevice(t, index, long_reports=bolt_slot)
         try:
-            major, _ = dev.ping(timeout=timeout)
+            try:
+                major, _ = dev.ping(timeout=timeout)
+            except TimeoutError:
+                if not bolt_slot:
+                    raise
+                # The first command can wake a paired mouse without getting a reply.
+                major, _ = dev.ping(timeout=max(1.0, timeout))
         except (TimeoutError, HidppError, OSError) as e:
             log.debug("%s slot 0x%02X: no HID++ 2.0 device (%s)", info.path, index, e)
             return None
@@ -157,16 +168,17 @@ class DeviceManager:
         except (HidppError, FeatureMissing, TimeoutError, OSError):
             pass
         self.probe_features(g)
-        g.evdev_paths = evdev_nodes_for(info.path)
-        try:
-            from ..remap import button_names_for
-            g.button_names = button_names_for(g.evdev_paths)
-        except Exception:
-            pass
-        try:
-            self._probe_spy(g)
-        except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError) as e:
-            log.debug("%s: button spy: %s", g.name, e)
+        if info.path.startswith("/dev/"):
+            g.evdev_paths = evdev_nodes_for(info.path)
+            try:
+                from ..remap import button_names_for
+                g.button_names = button_names_for(g.evdev_paths)
+            except Exception:
+                pass
+            try:
+                self._probe_spy(g)
+            except (HidppError, FeatureMissing, TimeoutError, OSError, IndexError) as e:
+                log.debug("%s: button spy: %s", g.name, e)
         return g
 
     PROBES = ("_probe_dpi", "_probe_rates", "_probe_zones", "_probe_gkeys", "_probe_perkey",
@@ -319,7 +331,7 @@ class DeviceManager:
         except OSError as e:
             log.warning("cannot open %s: %s", info.path, e)
             return None, False
-        if info.long_only:
+        if info.long_only or (MACOS and info.bus == "bluetooth"):
             t.long_only = True     # HidppDevice then sends only long reports
         self.transports[info.path] = t
         self.infos[info.path] = info
@@ -344,7 +356,10 @@ class DeviceManager:
                 log.info("device gone: %s", d.name)
                 del self.devices[uid]
         for path in [p for p, t in self.transports.items() if t.closed or p not in present]:
-            self.transports.pop(path, None)
+            t = self.transports.pop(path)
+            if not t.closed:
+                t.close()
+            self.infos.pop(path, None)
             self.receivers.discard(path)
         return list(self.devices.values())
 

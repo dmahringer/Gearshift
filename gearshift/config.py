@@ -41,7 +41,8 @@ import re
 import tempfile
 import threading
 
-CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "gearshift")
+from .paths import CONFIG_DIR
+
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 DEFAULT_DEVICE = {

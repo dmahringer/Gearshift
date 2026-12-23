@@ -1,6 +1,6 @@
 # Gearshift
 
-**Logitech G device control for Linux.** DPI, report rate, lighting, button assignments,
+**Logitech G device control for Linux and macOS.** DPI, report rate, lighting, button assignments,
 G-Shift, G-keys, macros, and **per-game profiles that switch automatically**, all in one
 app with a G Hub-style interface.
 
@@ -90,6 +90,51 @@ hardware yet: a probe from your headset helps a lot. Please
 
 ## Install
 
+### macOS
+
+Open the `Gearshift-*-macOS-*-Installer.dmg` for your Mac. In the **Install Gearshift** window,
+drag **Gearshift** onto **Applications**, then launch it from Applications. Quit the old copy
+before replacing it. The app includes its own Python, Qt, and device service. Closing the
+window can keep it running in the menu bar. Quit Gearshift from the menu bar or with **⌘Q** to
+stop the service.
+
+The macOS port uses shared HID access for DPI, report rate, lighting, battery, and supported
+headset hardware settings. Per-app profiles match the frontmost app's bundle ID, such as
+`com.apple.Safari`. Rules can use wildcards. The app picker lists running apps by name and ID.
+Button remapping, G-Shift, macros, and PipeWire features (mixer, software EQ, and ChatMix)
+are currently Linux-only.
+
+The local build is ad hoc signed. Distribution with standard Gatekeeper approval requires
+a Developer ID signature and Apple notarization. If macOS denies device access, check
+**System Settings → Privacy & Security → Input Monitoring** for Gearshift, then quit and
+reopen it. Quit other device managers while using Gearshift with the same device.
+
+Profiles are stored in `~/Library/Application Support/Gearshift/config.json`. The service log
+is at `~/Library/Logs/Gearshift/gearshiftd.log`. To inspect device discovery or try the interface
+with sample devices, use the app executable (quit any running instance before a probe):
+
+```bash
+/Applications/Gearshift.app/Contents/MacOS/Gearshift --service --probe -v
+/Applications/Gearshift.app/Contents/MacOS/Gearshift --demo
+```
+
+#### Build the macOS disk image
+
+From the repository on a Mac with Python 3.13 or 3.14 and the Xcode command line tools:
+
+```bash
+python3.13 -m venv .venv
+.venv/bin/python -m pip install -e '.[macos-build]'
+./packaging/macos/build.sh
+```
+
+The build produces `dist/Gearshift.app` and a drag-to-install disk image in `dist/`. The
+architecture follows the Python interpreter. The build targets macOS 15 or the Python
+runtime's deployment target, whichever is newer. Set `GEARSHIFT_MACOS_MIN_VERSION` to raise
+that minimum, or `GEARSHIFT_PYTHON` to build with a different environment.
+
+### Linux
+
 The same on every distro: Arch, Bazzite, Fedora (Silverblue too), Ubuntu, Mint, openSUSE and others.
 
 ```bash
@@ -116,6 +161,7 @@ HeadsetControl, arctis-sound-manager and nova-chatmix.
 
 | Desktop | Detection |
 |---|---|
+| macOS | frontmost application (bundle ID via AppKit) |
 | Hyprland | focused window (Hyprland IPC) |
 | KDE Plasma 5/6 | focused window (a small KWin script) |
 | Steam Game Mode / Gamescope, GNOME, Sway, others | the running game: Steam/Proton games by their Steam ID, Lutris/Heroic/Bottles games by their `.exe` name |

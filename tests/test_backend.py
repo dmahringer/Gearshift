@@ -86,6 +86,28 @@ def test_receiver_slot_routing():
         HidppDevice(fake, 2).ping()
 
 
+def test_bolt_slot_retries_wakeup_with_long_reports():
+    from gearshift.hidpp.manager import DeviceManager
+    from gearshift.hidpp.transport import REPORT_LONG, HidrawInfo
+
+    class SleepingBoltMouse(FakeMouse):
+        ping_attempts = 0
+
+        def request(self, data, match, timeout=1.0):
+            assert data[0] == REPORT_LONG and len(data) == 20
+            if data[2:4] == b"\x00\x1a":
+                self.ping_attempts += 1
+                if self.ping_attempts == 1:
+                    return None
+            return super().request(data, match, timeout)
+
+    mouse = SleepingBoltMouse(index=1)
+    receiver = HidrawInfo("bolt", 0x046D, 0xC548, "Bolt receiver", 2, "usb", True)
+    found = DeviceManager()._probe(mouse, receiver, 1)
+    assert found and found.dpi_caps
+    assert mouse.ping_attempts == 2
+
+
 def test_profile_matching():
     with tempfile.TemporaryDirectory() as d:
         c = Config(os.path.join(d, "c.json"))

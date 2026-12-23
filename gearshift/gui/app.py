@@ -280,7 +280,7 @@ class MainWindow(QMainWindow):
         self.update_header()
 
 
-def main():
+def main(*, client_factory=None, on_quit=None):
     import argparse
     ap = argparse.ArgumentParser(prog="gearshift")
     ap.add_argument("--demo", action="store_true", help="run against fake devices (no daemon needed)")
@@ -307,8 +307,10 @@ def main():
         client = DemoClient()
     else:
         from ..ipc import Client
-        client = Client()
+        client = (client_factory or Client)()
     w = MainWindow(client)
+    if on_quit is not None:
+        app.aboutToQuit.connect(lambda: on_quit(w.store))
 
     def on_second_launch():
         conn = server.nextPendingConnection()

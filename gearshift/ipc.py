@@ -5,7 +5,7 @@ import json
 import socket
 import threading
 
-from .daemon import SOCKET_PATH
+from .paths import SOCKET_PATH
 
 
 class DaemonOffline(Exception):

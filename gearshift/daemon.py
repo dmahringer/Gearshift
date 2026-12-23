@@ -12,9 +12,11 @@ import logging
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import struct
+import sys
 import threading
 import time
 
@@ -23,11 +25,12 @@ from .config import Config, bank_key, key_base
 from .hidpp import features as F
 from .hidpp.device import FeatureMissing, HidppError
 from .hidpp.manager import DeviceManager, GDevice
-from .steelseries import NovaProWireless, SteelSeriesManager
+from .hidpp.transport import enumerate_hidraw
+from .paths import MACOS, SOCKET_PATH
+from .steelseries import VID as STEELSERIES_VID, NovaProWireless, SteelSeriesManager
 
 log = logging.getLogger("gearshiftd")
 
-SOCKET_PATH = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "gearshift.sock")
 HW_ERRORS = (HidppError, FeatureMissing, TimeoutError, OSError)
 SS_ERRORS = (TimeoutError, OSError)
 
@@ -59,6 +62,7 @@ class Daemon:
         self.audio_orig: dict[str, dict] = {}  # headset values from before we changed them
         self.asleep: set[str] = set()        # headsets that are switched off (dongle still there)
         self.lock = threading.RLock()
+        self.stopping = False
         self.profile = self.cfg.data["default_profile"]
         self.window = ("", "")
         self.dpi_index: dict[str, int] = {}
@@ -91,11 +95,12 @@ class Daemon:
         except Exception:
             self.updates = None
         from .softeq import SoftEq
-        self.softeq = SoftEq()
+        which = (lambda _tool: None) if MACOS else shutil.which
+        self.softeq = SoftEq(which=which)
         from .chatmix import ChatMix
-        self.chatmix = ChatMix()
+        self.chatmix = ChatMix(which=which)
         from .mixer import Mixer
-        self.mixer = Mixer()
+        self.mixer = Mixer(which=which)
         self._mixer_retry = 0.0
         self.ss = SteelSeriesManager()           # SteelSeries base stations (own protocol)
         self.ss.on_event = self._on_ss_event
@@ -106,6 +111,8 @@ class Daemon:
     # ------------------------------------------------------------ applying
     def apply_profile(self, profile: str | None = None, only: GDevice | None = None) -> None:
         with self.lock:
+            if self.stopping:
+                return
             if profile:
                 if profile != self.profile:
                     log.info("profile -> %s", profile)
@@ -156,15 +163,16 @@ class Daemon:
             self.remapper.configure(g.uid, g.evdev_paths, assigns, shifted)
         # G-keys: with remapping available we take them over (unassigned ones act as
         # F1..Fn like G Hub does); without it the keyboard keeps its own behaviour.
-        if g.gkeys:
+        if g.gkeys and (not MACOS or self.remapper):
             own = self._own_gkeys(g, assigns, shifted)
             attempt("g-keys", lambda: F.gkeys_software_control(g.hid, own))
             if g.mkeys and own:
                 # the firmware no longer lights the bank LEDs once we own the G-keys
                 attempt("m-key leds", lambda: F.set_mkey_leds(g.hid, 1 << (self.mbank.get(g.uid, 1) - 1)))
-        for name in list(assigns) + list(shifted):
-            if name.startswith("CID_"):
-                attempt("divert", lambda n=name: F.divert_key(g.hid, int(n[4:], 16), True))
+        if self.remapper:
+            for name in list(assigns) + list(shifted):
+                if name.startswith("CID_"):
+                    attempt("divert", lambda n=name: F.divert_key(g.hid, int(n[4:], 16), True))
         self._hook_notifications(g)
         self._update_hw_spy(g)
 
@@ -616,6 +624,8 @@ class Daemon:
     def handle_link(self, path: str, slot: int, connected: bool) -> None:
             try:
                 with self.lock:
+                    if self.stopping:
+                        return
                     existing = self.mgr.device_at(path, slot)
                     if connected and not existing:
                         g = self.mgr.probe_slot(path, slot)
@@ -677,7 +687,7 @@ class Daemon:
                     self.hw_spy.discard(g.uid)
                 if g.uid in self.host_mode:
                     F.set_onboard_mode(g.hid, F.ONBOARD_MODE)
-                if g.gkeys:
+                if g.gkeys and (not MACOS or self.remapper):
                     if g.mkeys:
                         F.set_mkey_leds(g.hid, 0x01)    # M1 lit, the bank the firmware uses
                     F.gkeys_software_control(g.hid, False)
@@ -817,11 +827,16 @@ class Daemon:
             self.apply_profile(prof)
 
     def rescan(self, force=False) -> None:
-        snap = tuple(sorted(os.listdir("/sys/class/hidraw"))) if os.path.isdir("/sys/class/hidraw") else ()
-        if not force and snap == self._hidraw_snapshot:
-            return
-        self._hidraw_snapshot = snap
         with self.lock:
+            if self.stopping:
+                return
+            if MACOS:
+                snap = tuple(i.path for i in enumerate_hidraw() + enumerate_hidraw(STEELSERIES_VID))
+            else:
+                snap = tuple(sorted(os.listdir("/sys/class/hidraw"))) if os.path.isdir("/sys/class/hidraw") else ()
+            if not force and snap == self._hidraw_snapshot:
+                return
+            self._hidraw_snapshot = snap
             before = set(self.mgr.devices)
             self.mgr.scan(probe_slots=force)
             for uid in before - set(self.mgr.devices):
@@ -1002,6 +1017,8 @@ class Daemon:
             devs.append(d)
         for ssd in list(self.ss.devices.values()):
             d = ssd.caps_dict()
+            if MACOS:
+                d["audio"]["chatmix"] = False
             d["battery"] = self.battery.get(ssd.uid)
             d["dpi_index"] = 0
             d["seen_buttons"] = []
@@ -1015,6 +1032,8 @@ class Daemon:
                 "devices": devs, "remap": self.remapper is not None}
 
     def handle(self, req: dict) -> dict:
+        if self.stopping:
+            return {"error": "Gearshift is shutting down"}
         cmd, a = req.get("cmd"), req.get("args", {})
         if cmd == "status":
             return self.status()
@@ -1065,7 +1084,23 @@ class Daemon:
         return {"error": f"unknown command {cmd}"}
 
     def bind(self) -> socket.socket:
-        os.makedirs(os.path.dirname(SOCKET_PATH), exist_ok=True)
+        directory = os.path.dirname(SOCKET_PATH)
+        if MACOS:
+            import fcntl
+            import stat
+
+            os.makedirs(directory, mode=0o700, exist_ok=True)
+            info = os.lstat(directory)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise PermissionError(f"Expected a private runtime directory at {directory}")
+            self._socket_lock = open(os.path.join(directory, "service.lock"), "a")
+            try:
+                fcntl.flock(self._socket_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as ex:
+                self._socket_lock.close()
+                raise RuntimeError("The Gearshift service is already running") from ex
+        else:
+            os.makedirs(directory, exist_ok=True)
         try:
             os.unlink(SOCKET_PATH)
         except FileNotFoundError:
@@ -1110,19 +1145,21 @@ def main() -> None:
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--no-remap", action="store_true", help="don't touch buttons (no evdev/uinput)")
     ap.add_argument("--probe", action="store_true", help="list devices and what they support, then exit")
-    ap.add_argument("--app-detection", choices=["hyprland", "kwin", "games"],
+    ap.add_argument("--app-detection", choices=["macos"] if MACOS else ["hyprland", "kwin", "games"],
                     help="force how the app in front is detected (default: automatic)")
+    if MACOS:
+        ap.add_argument("--managed", action="store_true", help=argparse.SUPPRESS)
     args = ap.parse_args()
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if args.probe:
-        from .hidpp.transport import enumerate_hidraw
         for h in enumerate_hidraw():
             print(f"{h.path}  {h.vid:04x}:{h.pid:04x}  iface={h.interface}  hidpp={h.supports_hidpp}  {h.name}")
         mgr = DeviceManager()
         for g in mgr.scan():
             print(json.dumps(g.caps_dict(), indent=2))
-            print("  evdev:", g.evdev_paths)
+            if not MACOS:
+                print("  evdev:", g.evdev_paths)
             if g.spy_mapping:   # 0x8110: which HID button each physical button sends (0 = none)
                 print("  button spy mapping:", g.spy_mapping, " not in evdev:", g.spy_only or "-")
         ss = SteelSeriesManager()
@@ -1135,17 +1172,26 @@ def main() -> None:
             print("  headset:", "on" if d.online else "off",
                   f"battery {b.percent} % (spare {b.spare} %){' charging' if b.charging else ''}" if b else "")
         if not mgr.devices and not ss.devices:
-            print("No HID++ devices answered. Check the udev rule / permissions (ls -l /dev/hidraw*).")
+            print("No supported devices answered." if MACOS else
+                  "No HID++ devices answered. Check the udev rule / permissions (ls -l /dev/hidraw*).")
+        sys.stdout.flush()
         os._exit(0)
-    d = Daemon(remap=not args.no_remap)
+    d = Daemon(remap=not (args.no_remap or MACOS))
+    shutdown = threading.Event()
 
     def bye(*_):
-        d.restore_devices()
-        if d.remapper:
-            d.remapper.close()
-        os._exit(0)
+        shutdown.set()
     signal.signal(signal.SIGTERM, bye)
     signal.signal(signal.SIGINT, bye)
+    if MACOS:
+        d.updates = None
+        if args.managed:
+            def wait_for_parent():
+                # The GUI owns the writing end. EOF also arrives after a crash.
+                os.read(0, 1)
+                shutdown.set()
+
+            threading.Thread(target=wait_for_parent, daemon=True, name="parent").start()
 
     # answer the GUI first, so a hardware problem can never make the service unreachable
     srv = d.bind()
@@ -1161,15 +1207,24 @@ def main() -> None:
     guarded("mixer", d.apply_mixer)          # first, so ChatMix finds it running
     guarded("device scan", lambda: d.rescan(force=True))
     guarded("battery", d._poll_battery)
-    try:
-        d.watcher = appwatch.AppWatcher(d.on_window, force=args.app_detection)
-        d.watcher.start()
-    except Exception as ex:
-        d.report_error("app detection", ex)
+    d.watcher = appwatch.AppWatcher(d.on_window, force=args.app_detection)
+    if not MACOS:
+        guarded("app detection", d.watcher.start)
     threading.Thread(target=d.housekeeping, daemon=True).start()
     threading.Thread(target=d.link_worker, daemon=True).start()
     log.info("gearshiftd ready, %d device(s)", len(d.mgr.devices))
-    signal.pause() if hasattr(signal, "pause") else threading.Event().wait()
+    if MACOS:
+        guarded("app detection", lambda: d.watcher.run_macos(shutdown))
+    shutdown.wait()
+    with d.lock:
+        d.stopping = True
+        d.restore_devices()
+        if d.remapper:
+            d.remapper.close()
+        srv.close()
+        if MACOS:
+            os.unlink(SOCKET_PATH)
+            d._socket_lock.close()
 
 
 if __name__ == "__main__":

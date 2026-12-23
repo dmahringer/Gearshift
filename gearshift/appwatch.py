@@ -16,6 +16,8 @@ import socket
 import threading
 import time
 
+from .paths import MACOS
+
 log = logging.getLogger(__name__)
 
 
@@ -240,6 +242,47 @@ class GamesBackend:
                 return
 
 
+# ====================================================================== macOS
+class MacOSBackend:
+    name = "macos"
+
+    def __init__(self):
+        self._windows = []
+
+    @staticmethod
+    def _describe(app) -> dict:
+        return {"class": str(app.bundleIdentifier() or ""), "title": str(app.localizedName() or "")}
+
+    @classmethod
+    def _running_apps(cls, workspace) -> list[dict]:
+        from AppKit import NSApplicationActivationPolicyRegular
+
+        return [cls._describe(app) for app in workspace.runningApplications()
+                if app.activationPolicy() == NSApplicationActivationPolicyRegular and app.bundleIdentifier()]
+
+    def windows(self) -> list[dict]:
+        return self._windows
+
+    def run(self, emit, shutdown: threading.Event) -> None:
+        from AppKit import NSWorkspace
+        from Foundation import NSDate, NSDefaultRunLoopMode, NSRunLoop
+        from objc import autorelease_pool
+
+        workspace = NSWorkspace.sharedWorkspace()
+        run_loop = NSRunLoop.mainRunLoop()
+        # AppKit delivers activation updates through the process's main run loop.
+        # Polling the property from a Python worker leaves it at the initial app.
+        while not shutdown.is_set():
+            with autorelease_pool():
+                app = workspace.frontmostApplication()
+                info = self._describe(app) if app else {"class": "", "title": ""}
+                self._windows = self._running_apps(workspace)
+            emit(info["class"], info["title"])
+            with autorelease_pool():
+                if not run_loop.runMode_beforeDate_(NSDefaultRunLoopMode, NSDate.dateWithTimeIntervalSinceNow_(0.25)):
+                    shutdown.wait(0.25)
+
+
 # ====================================================================== watcher
 class AppWatcher(threading.Thread):
     """Calls on_change(window_class, title) whenever the app in front changes."""
@@ -272,11 +315,16 @@ class AppWatcher(threading.Thread):
     def windows(self) -> list[dict]:
         seen, out = set(), []
         live = self.backend.windows() if self.backend else []
-        for w in live + self.recent + running_games():
+        for w in live + self.recent + ([] if MACOS else running_games()):
             if w["class"] and w["class"] not in seen:
                 seen.add(w["class"])
                 out.append(w)
         return out
+
+    def run_macos(self, shutdown: threading.Event) -> None:
+        self.backend = MacOSBackend()
+        log.info("app detection: %s", self.backend.name)
+        self.backend.run(self._emit, shutdown)
 
     def run(self) -> None:
         while True:
@@ -294,4 +342,10 @@ class AppWatcher(threading.Thread):
 
 # kept for older callers
 def list_windows() -> list[dict]:
+    if MACOS:
+        from AppKit import NSWorkspace
+        from objc import autorelease_pool
+
+        with autorelease_pool():
+            return MacOSBackend._running_apps(NSWorkspace.sharedWorkspace())
     return HyprlandBackend().windows() if HyprlandBackend.available() else running_games()

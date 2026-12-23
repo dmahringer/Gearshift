@@ -8,4 +8,5 @@ src/
 *.pkg.tar.*
 .pytest_cache/
 .venv/
+.venv-*/
 venv/

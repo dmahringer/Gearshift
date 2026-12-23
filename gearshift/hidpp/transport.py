@@ -1,4 +1,4 @@
-"""Raw HID++ transport over Linux /dev/hidraw* nodes.
+"""Raw HID reports over Linux hidraw or macOS HIDAPI.
 
 HID++ reports:
   short      0x10  7 bytes   [0x10, dev, feat, fn<<4|swid, p0, p1, p2]
@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import select
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -30,7 +31,7 @@ def _trace(direction: str, path: str, data: bytes) -> None:
 
 @dataclass
 class HidrawInfo:
-    path: str            # /dev/hidrawN
+    path: str            # Linux device node or macOS HIDAPI path
     vid: int
     pid: int
     name: str
@@ -80,6 +81,9 @@ def _dj_parent(sysdev: str) -> str:
 
 
 def enumerate_hidraw(vendor: int = LOGITECH_VID) -> list[HidrawInfo]:
+    if sys.platform == "darwin":
+        from .macos import enumerate_devices
+        return enumerate_devices(vendor)
     out: list[HidrawInfo] = []
     base = "/sys/class/hidraw"
     if not os.path.isdir(base):
@@ -111,8 +115,31 @@ def enumerate_hidraw(vendor: int = LOGITECH_VID) -> list[HidrawInfo]:
     return out
 
 
+class _LinuxHidConnection:
+    long_only = False
+
+    def __init__(self, path: str):
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+
+    def read(self) -> bytes:
+        ready, _, _ = select.select([self.fd], [], [], 0.1)
+        if not ready:
+            return b""
+        data = os.read(self.fd, 64)
+        if not data:
+            raise OSError("HID device disconnected")
+        return data
+
+    def write(self, data: bytes) -> None:
+        if os.write(self.fd, data) != len(data):
+            raise OSError("could not send HID report")
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
 class HidrawTransport:
-    """Thread-safe request/response over one hidraw node.
+    """Thread-safe request/response over one HID interface.
 
     A reader thread demultiplexes incoming packets: answers to pending
     requests go to the waiter, everything else (notifications) goes to
@@ -124,8 +151,12 @@ class HidrawTransport:
         Other vendors' devices (SteelSeries) use their own report ids on the same kind of node."""
         self.path = path
         self.report_ids = frozenset(report_ids if report_ids is not None else REPORT_SIZES)
-        self.long_only = False      # set for long-report-only nodes: every request goes out long
-        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        if sys.platform == "darwin":
+            from .macos import HidConnection
+            self._connection = HidConnection(path, hidpp=report_ids is None)
+        else:
+            self._connection = _LinuxHidConnection(path)
+        self.long_only = self._connection.long_only
         self._lock = threading.Lock()
         self._pending: dict[tuple, list] = {}
         self._cond = threading.Condition()
@@ -139,26 +170,27 @@ class HidrawTransport:
         if TRACE:
             _trace(">>", self.path, data)
         with self._lock:
-            os.write(self.fd, data)
+            if self._closed:
+                raise OSError("HID device disconnected")
+            self._connection.write(data)
 
     def add_listener(self, fn) -> None:
         self._listeners.append(fn)
 
     def _reader(self) -> None:
-        while not self._closed:
-            try:
-                r, _, _ = select.select([self.fd], [], [], 0.5)
-                if not r:
-                    continue
-                data = os.read(self.fd, 64)
-            except OSError:
-                break  # device unplugged
-            if not data or data[0] not in self.report_ids:
-                continue
-            self._dispatch(bytes(data))
-        self._closed = True
-        with self._cond:
-            self._cond.notify_all()
+        try:
+            while not self._closed:
+                data = self._connection.read()
+                if data and data[0] in self.report_ids:
+                    self._dispatch(data)
+        except OSError:
+            pass  # device unplugged
+        finally:
+            with self._cond:
+                self._closed = True
+                self._cond.notify_all()
+            with self._lock:
+                self._connection.close()
 
     def _dispatch(self, pkt: bytes) -> None:
         if TRACE:
@@ -201,8 +233,6 @@ class HidrawTransport:
         return self._closed
 
     def close(self) -> None:
-        self._closed = True
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        with self._cond:
+            self._closed = True
+            self._cond.notify_all()
