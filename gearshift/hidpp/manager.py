@@ -45,6 +45,7 @@ class GDevice:
     mkeys: int = 0                                         # M1..Mn bank keys (0x8020)
     mr_key: bool = False                                   # MR key (0x8030)
     button_names: list[str] = field(default_factory=list)
+    side_buttons: list[str] = field(default_factory=list)  # thumb buttons the mouse says it has
     legacy_uids: list[str] = field(default_factory=list)   # ids older versions used
     perkey: list[int] = field(default_factory=list)        # per-key lighting key ids
     spy_mapping: list[int] = field(default_factory=list)   # 0x8110: HID button per physical button
@@ -93,6 +94,7 @@ class GDevice:
             "perkey": list(dict.fromkeys(F.perkey_names(self.perkey).values()))
             if self.kind in ("keyboard", "numpad") else [],
             "button_names": self.button_names,
+            "side_buttons": self.side_buttons,
             "spy_buttons": self.spy_only,
             "buttons": len(self.evdev_paths) > 0,
             "audio": None if not (self.sidetone or self.eq or self.auto_off) else {
@@ -201,7 +203,8 @@ class DeviceManager:
         return g
 
     PROBES = ("_probe_dpi", "_probe_rates", "_probe_zones", "_probe_gkeys", "_probe_perkey",
-              "_probe_sidetone", "_probe_eq", "_probe_auto_off", "_probe_model")
+              "_probe_sidetone", "_probe_eq", "_probe_auto_off", "_probe_model",
+              "_probe_side_buttons")
 
     def probe_features(self, g: GDevice) -> bool:
         """Ask the device what it supports. Read only. A step the device didn't answer
@@ -236,6 +239,11 @@ class DeviceManager:
     @staticmethod
     def _probe_model(g):
         g.model_ids, g.model_ext = F.model_ids(g.hid)
+
+    @staticmethod
+    def _probe_side_buttons(g):
+        if g.kind not in ("keyboard", "numpad", "headset", "receiver"):
+            g.side_buttons = F.side_buttons(g.hid)
 
     @staticmethod
     def _probe_dpi(g):

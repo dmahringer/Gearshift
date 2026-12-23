@@ -23,6 +23,8 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   actions, shell commands or macros. Includes a G-Shift layer and G-keys on keyboards
   (they act as F1–F5 until you assign them). Keys your keyboard doesn't have (number pad,
   F13–F24, navigation on a 60% board) can be picked from a searchable list. Press a button on the device to select it.
+  Back and Forward are listed only on mice that report having them; if yours has them and
+  doesn't say so, press them once.
   On a G502, G6 (sniper) to G9 and the wheel tilts are listed by name. Extra mouse buttons
   that don't reach Linux in host mode are read over HID++ instead, so they can be assigned too.
 - **Macros:** recorded with timing, in *no repeat*, *repeat while held* and *toggle* modes.

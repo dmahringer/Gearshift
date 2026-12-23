@@ -19,6 +19,7 @@ F_BATTERY_STATUS = 0x1000
 F_BATTERY_VOLTAGE = 0x1001
 F_UNIFIED_BATTERY = 0x1004
 F_ADC_MEASUREMENT = 0x1F20      # headsets: battery voltage, active/inactive, auto power-off
+F_REPROG_KEYS = (0x1B04, 0x1B03, 0x1B02, 0x1B01, 0x1B00)   # newest first
 F_REPROG_KEYS_V4 = 0x1B04
 F_ADJUSTABLE_DPI = 0x2201
 F_EXT_ADJUSTABLE_DPI = 0x2202   # 2023 and later mice (PRO X 2 ...)
@@ -434,6 +435,29 @@ def reprog_keys(dev: HidppDevice) -> list[ReprogKey]:
         flags = r[4]
         keys.append(ReprogKey(cid, task, bool(flags & 0x20)))
     return keys
+
+
+# control ids of the usual mouse buttons; back/forward have several, by what they send
+CID_CLICKS = {0x50, 0x51}
+CID_BACK = {0x53, 0x54, 0x55, 0xBD, 0xCE}
+CID_FORWARD = {0x56, 0x57, 0x58, 0xCF}
+
+
+def side_buttons(dev: HidppDevice) -> list[str]:
+    """Which of the two thumb buttons a mouse has. Input nodes can't tell: they declare
+    them for every mouse. Read only. Empty when the mouse has none or doesn't say."""
+    fid = next((f for f in F_REPROG_KEYS if dev.has(f)), None)
+    if fid:         # office mice: a list of their controls (the start is the same in all versions)
+        count = dev.call(fid, 0)[0]
+        cids = {struct.unpack(">H", dev.call(fid, 1, i)[:2])[0] for i in range(count)}
+        names = [n for n, ids in (("BTN_SIDE", CID_BACK), ("BTN_EXTRA", CID_FORWARD)) if cids & ids]
+        if names or cids & CID_CLICKS:      # without the main buttons the list isn't complete
+            return names
+    # gaming mice: only how many buttons there are, and the thumb buttons are number 4 and 5
+    count = spy_button_count(dev)
+    if not count and dev.has(F_ONBOARD_PROFILES):
+        count = dev.call(F_ONBOARD_PROFILES, 0)[5]
+    return ["BTN_SIDE", "BTN_EXTRA"] if count >= 5 else []
 
 
 def divert_key(dev: HidppDevice, cid: int, on: bool) -> None:

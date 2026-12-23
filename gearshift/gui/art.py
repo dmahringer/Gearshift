@@ -193,6 +193,7 @@ class DeviceArt(QWidget):
         self.all_light = Light(None)
         self.hits: list[tuple[str, QPainterPath]] = []
         self.anchors: dict[str, QPointF] = {}
+        self.buttons: frozenset[str] | None = None     # None: go by what the device reports
         self._hover: str | None = None
         self.layout_name = system_layout()
         self.setMinimumSize(160, 160)
@@ -211,7 +212,20 @@ class DeviceArt(QWidget):
     def set_device(self, dev: dict):
         self.dev = dev or {}
         self.kind = self.dev.get("kind", self.kind) or "mouse"
+        self.buttons = None
         self._picture_changed()
+
+    def set_buttons(self, names):
+        """The mouse buttons to draw: those in the list next to the drawing."""
+        self.buttons = frozenset(names)
+        self.update()
+
+    def has_button(self, name: str) -> bool:
+        if self.buttons is not None:
+            return name in self.buttons
+        if name not in ("BTN_SIDE", "BTN_EXTRA") or "G502" in (self.dev.get("name") or "").upper():
+            return True
+        return name in self.dev.get("side_buttons", (name,)) or name in self.dev.get("seen_buttons", ())
 
     def _picture_changed(self):
         self._scaled.clear()
@@ -530,13 +544,17 @@ class DeviceArt(QWidget):
         self.hits.append(("BTN_MIDDLE", wp)); self.anchors["BTN_MIDDLE"] = tr.map(QPointF(50, 29))
 
         # mode button behind the wheel
-        mb = QPainterPath(); mb.addRoundedRect(tr.mapRect(QRectF(45.5, 50, 9, 11)), 2.5 * s / 2.2, 2.5 * s / 2.2)
-        p.setPen(QPen(QColor("#0B0C0E"), 1)); p.setBrush(QColor("#2D3037")); p.drawPath(mb)
         top = self.top_button()
-        self.hits.append((top, mb)); self.anchors[top] = tr.map(QPointF(50, 55.5))
+        if self.has_button(top):
+            mb = QPainterPath()
+            mb.addRoundedRect(tr.mapRect(QRectF(45.5, 50, 9, 11)), 2.5 * s / 2.2, 2.5 * s / 2.2)
+            p.setPen(QPen(QColor("#0B0C0E"), 1)); p.setBrush(QColor("#2D3037")); p.drawPath(mb)
+            self.hits.append((top, mb)); self.anchors[top] = tr.map(QPointF(50, 55.5))
 
         # side buttons on the thumb side
         for name, y in (("BTN_EXTRA", 74), ("BTN_SIDE", 92)):
+            if not self.has_button(name):
+                continue
             sb = QPainterPath()
             sb.addRoundedRect(tr.mapRect(QRectF(6, y, 12, 15)), 3 * s / 2.2, 3 * s / 2.2)
             hov = self.interactive and name in (self._hover, self.selected)
