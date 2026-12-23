@@ -5,6 +5,7 @@ Backends, tried in this order:
   kwin       KDE Plasma 5/6: a tiny KWin script reports every focus change over D-Bus
   games      everything else (GNOME, Gamescope / Steam Game Mode, Sway, X11 ...):
              the most recently started running game (Steam/Proton game or Wine .exe)
+macOS and Windows have one backend each (Windows: winapps.py).
 The class names line up across backends: Proton games are steam_app_<id> everywhere.
 """
 from __future__ import annotations
@@ -16,7 +17,7 @@ import socket
 import threading
 import time
 
-from .paths import MACOS
+from .paths import BUNDLED, MACOS, WINDOWS
 
 log = logging.getLogger(__name__)
 
@@ -304,6 +305,9 @@ class AppWatcher(threading.Thread):
             self.on_change(cls, title)
 
     def pick_backend(self):
+        if WINDOWS:
+            from .winapps import WindowsBackend
+            return WindowsBackend()
         order = [HyprlandBackend, KWinBackend, GamesBackend]
         if self.force:
             order = [b for b in order if b.name == self.force] + [GamesBackend]
@@ -315,7 +319,7 @@ class AppWatcher(threading.Thread):
     def windows(self) -> list[dict]:
         seen, out = set(), []
         live = self.backend.windows() if self.backend else []
-        for w in live + self.recent + ([] if MACOS else running_games()):
+        for w in live + self.recent + ([] if BUNDLED else running_games()):
             if w["class"] and w["class"] not in seen:
                 seen.add(w["class"])
                 out.append(w)
@@ -342,6 +346,9 @@ class AppWatcher(threading.Thread):
 
 # kept for older callers
 def list_windows() -> list[dict]:
+    if WINDOWS:
+        from .winapps import WindowsBackend
+        return WindowsBackend().windows()
     if MACOS:
         from AppKit import NSWorkspace
         from objc import autorelease_pool

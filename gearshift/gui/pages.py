@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFra
 from .theme import ACCENT, LINE, MUTED, PANEL_2, TEXT
 from .art import DeviceArt
 from ..config import bank_key, key_base
+from ..paths import BUNDLED, WINDOWS
 from ..hidpp.features import DpiCaps
 from .widgets import (BatteryBadge, ColorField, DpiTrack, KeyCapture, KeyList, ModifierBar, Swatch, icon, pretty_key,
                       record_button)
@@ -764,6 +765,7 @@ class AssignView(QWidget):
             self.rowgroup.addButton(r); self.rows_box.addWidget(r)
         self.rows_box.addStretch(1)
         self.warn.setText("" if self.store.status.get("remap", True) else
+                          "Button remapping is not available here." if BUNDLED else
                           "Button remapping is off: the daemon has no access to /dev/uinput (see README).")
         self._refresh_rows()
         self._refresh_macros()
@@ -1395,7 +1397,9 @@ class ProfilesPage(QWidget):
         self.delete = QPushButton("DELETE"); self.delete.clicked.connect(self._delete)
         self.apps_box = vbox(label("ACTIVATES WHEN THESE WINDOWS ARE FOCUSED", "h2"), self.apps,
                              hbox(add_pat, rm_pat, "stretch"),
-                             label("Matches the window class on Hyprland and KDE, or the running game "
+                             label("Matches the program's .exe name, such as cs2.exe; wildcards like *chrome* work. "
+                                   "Prefix with title: to match the window title with a regex." if WINDOWS else
+                                   "Matches the window class on Hyprland and KDE, or the running game "
                                    "elsewhere (Game Mode, GNOME). Steam games are steam_app_<id>, wildcards like "
                                    "steam_app_* work. Prefix with title: to match the window title with a regex.", "muted"))
         self.apps_box.findChildren(QLabel)[-1].setWordWrap(True)
@@ -1431,7 +1435,8 @@ class ProfilesPage(QWidget):
         return it.data(Qt.UserRole) if it else None
 
     def _status(self):
-        det = {"hyprland": "Hyprland", "kwin": "KDE Plasma", "games": "running games"}.get(
+        det = {"hyprland": "Hyprland", "kwin": "KDE Plasma", "games": "running games",
+               "macos": "macOS", "windows": "Windows"}.get(
             self.store.status.get("app_detection"), "—")
         self.active.setText(f"Active now: {self.store.status.get('profile')}   ·   in front: "
                             f"{self.store.status.get('window', {}).get('class') or '—'}   ·   detecting via {det}")
@@ -1528,7 +1533,9 @@ class WindowPicker(QDialog):
         self.pattern = self.display = None
         l = QVBoxLayout(self)
         l.addWidget(label("ADD GAME OR APPLICATION", "h1"))
-        l.addWidget(label("Start the game first, then pick it here. Steam/Proton games show up as "
+        l.addWidget(label("Start the game first, then pick it here. Programs are listed by their .exe name."
+                          if WINDOWS else
+                          "Start the game first, then pick it here. Steam/Proton games show up as "
                           "steam_app_<id>, Lutris/Heroic games by their .exe name.", "muted"))
         l.itemAt(1).widget().setWordWrap(True)
         self.list = QListWidget()

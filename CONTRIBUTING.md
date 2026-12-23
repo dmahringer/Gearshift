@@ -43,6 +43,10 @@ gearshiftd -v                          # the real service (stop the installed on
 | `gearshift/chatmix.py` | ChatMix: Game and Chat outputs (pw-loopback) balanced by the Nova Pro's dial |
 | `gearshift/mixer.py` | the mixer: Game/Chat/Media/Aux/Mic channels (a PipeWire filter-chain each), parametric EQ maths, presets, spatial audio (Game and Media), apps remembered per channel |
 | `gearshift/appwatch.py` | which app is in front (Hyprland, KWin, running games) |
+| `gearshift/hidpp/windows.py` | Windows: HID++ over HIDAPI, joining the collections Windows splits a device into |
+| `gearshift/winput.py`, `gearshift/scancodes.py` | Windows: assignments and recording with input hooks and SendInput, press-to-select with raw input |
+| `gearshift/winapps.py` | Windows: which program is in front |
+| `packaging/windows/` | Windows app (PyInstaller), installer (Inno Setup) and the test that installs it |
 | `gearshift/config.py` | profile storage |
 | `gearshift/gui/` | the PySide6 interface (`gui/mixer.py`: the Mixer page) |
 | `tests/fake_device.py` | simulated mouse, keyboard, headset, receiver: add your device here |

@@ -24,11 +24,13 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, QSizeF, Qt, Sign
 from PySide6.QtGui import QImage, QPainterPath, QPixmap
 
 from ..hidpp.features import PERKEY_NAMES
+from ..paths import RUNTIME_DIR, WINDOWS
 
 log = logging.getLogger(__name__)
 
 BASE_URL = "https://assets.openlogi.org/"
-CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "gearshift", "pictures")
+CACHE_DIR = (os.path.join(RUNTIME_DIR, "pictures") if WINDOWS else
+             os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "gearshift", "pictures"))
 MAX_FILE = 16 << 20
 MAX_WIDTH = 1600                     # the originals are up to 3850 px wide
 INDEX_AGE = 7 * 86400                # look for newly added models at most once a week
