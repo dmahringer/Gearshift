@@ -1,12 +1,25 @@
 name: windows
 on:
   push:
+    branches: [main]
   pull_request:
   release:
     types: [published]
 permissions:
   contents: read
 jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -e . pytest
+      - run: python -m pytest -q tests
+        env:
+          QT_QPA_PLATFORM: offscreen
   build:
     runs-on: windows-latest
     timeout-minutes: 30
@@ -17,10 +30,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install -e .[windows-build] pytest
-      - run: python -m pytest -q tests
-        env:
-          QT_QPA_PLATFORM: offscreen
+      - run: pip install -e .[windows-build]
       - name: Install Inno Setup
         run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - run: packaging\windows\build.ps1
@@ -36,7 +46,7 @@ jobs:
   # a published release gets the installer attached
   release:
     if: github.event_name == 'release'
-    needs: build
+    needs: [test, build]
     runs-on: ubuntu-latest
     permissions:
       contents: write

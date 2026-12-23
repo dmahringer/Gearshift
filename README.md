@@ -1,8 +1,9 @@
 # Gearshift
 
-**Logitech G device control for Linux and macOS.** DPI, report rate, lighting, button assignments,
-G-Shift, G-keys, macros, and **per-game profiles that switch automatically**, all in one
-app with a G Hub-style interface.
+**Logitech G device control for Linux, Windows and macOS.** DPI, report rate, lighting, button
+assignments, G-Shift, G-keys, macros, and **per-game profiles that switch automatically**, all in
+one app with a G Hub-style interface. Linux has every feature; see [Windows](#windows) and
+[macOS](#macos) for what is missing there.
 
 ![A game comes to the front and Gearshift switches profiles by itself](docs/demo.gif)
 
@@ -90,6 +91,55 @@ hardware yet: a probe from your headset helps a lot. Please
 
 ## Install
 
+### Windows
+
+Windows 10 (1809) or 11, 64-bit. Download `Gearshift-*-Windows-x64-Setup.exe` from the
+[latest release](../../releases/latest) and run it. It installs for your user only and needs no
+administrator rights, no driver and no Python. To update, run the newer installer; to remove it,
+use *Settings → Apps*. The installer isn't signed yet, so SmartScreen may say "Windows protected
+your PC": choose *More info → Run anyway*.
+
+**Quit G HUB first** (also from the tray): two tools controlling one device fight each other.
+
+Gearshift runs in the tray, and profiles only switch while it runs. *Start with Windows* is in the
+gear menu. Quitting it from the tray gives the devices back.
+
+What is different from Linux:
+
+- **Extra mouse buttons and G-keys** (G6 and up, G1–G5 on a keyboard …) come straight from the
+  device over HID++, so only that device's button is remapped.
+- **Left, right, wheel click, back, forward and ordinary keys** are caught with Windows' input
+  hooks, which can't tell devices apart: an assignment on *Back* also applies to the back button
+  of another mouse. The hooks only run while the active profile assigns such a button, or while you
+  record keys. Recording works with any keyboard.
+- Windows doesn't let normal programs type into programs that run as administrator, so
+  assignments that press keys have no effect there. Some anti-cheat systems ignore or object to
+  input made by software; check the rules of your game.
+- **Per-app profiles** match the program's `.exe` name, such as `cs2.exe`.
+- The **mixer**, the software equalizer and ChatMix need PipeWire and are Linux-only. Headset
+  settings stored in the headset itself (sidetone, equalizer, power-off …) are supported.
+
+Profiles are in `%APPDATA%\Gearshift\config.json`, the service log in
+`%LOCALAPPDATA%\Gearshift\gearshiftd.log`. To see what your devices support, quit Gearshift and run
+this in a terminal:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Gearshift\gearshiftd.exe" --probe
+```
+
+#### Build the Windows installer
+
+With Python 3.13 and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install JRSoftware.InnoSetup`):
+
+```powershell
+py -3.13 -m venv .venv
+.venv\Scripts\python -m pip install -e .[windows-build]
+powershell -ExecutionPolicy Bypass -File packaging\windows\build.ps1
+```
+
+GitHub builds it too: every run of the *windows* workflow has the installer under *Artifacts*, and
+publishing a release attaches it to the release.
+
 ### macOS
 
 Open the `Gearshift-*-macOS-*-Installer.dmg` for your Mac. In the **Install Gearshift** window,
@@ -102,7 +152,7 @@ The macOS port uses shared HID access for DPI, report rate, lighting, battery, a
 headset hardware settings. Per-app profiles match the frontmost app's bundle ID, such as
 `com.apple.Safari`. Rules can use wildcards. The app picker lists running apps by name and ID.
 Button remapping, G-Shift, macros, and PipeWire features (mixer, software EQ, and ChatMix)
-are currently Linux-only.
+are not available on macOS yet.
 
 The local build is ad hoc signed. Distribution with standard Gatekeeper approval requires
 a Developer ID signature and Apple notarization. If macOS denies device access, check
@@ -161,6 +211,7 @@ HeadsetControl, arctis-sound-manager and nova-chatmix.
 
 | Desktop | Detection |
 |---|---|
+| Windows | program in front (its `.exe` name) |
 | macOS | frontmost application (bundle ID via AppKit) |
 | Hyprland | focused window (Hyprland IPC) |
 | KDE Plasma 5/6 | focused window (a small KWin script) |

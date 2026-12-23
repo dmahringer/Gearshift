@@ -208,6 +208,25 @@ def test_extra_mouse_buttons_keep_their_linux_names(monkeypatch):
     assert g.spy_only == ["BTN_FORWARD", "BTN_BACK", "BTN_TASK", "BTN_0x118", "BTN_0x119", "BTN_0x11a"]
 
 
+def test_g502_extra_button_through_the_daemon(monkeypatch, remapper):
+    """Profile with G9 assigned: the mouse's button spy runs, G9 types, and exit stops the spy."""
+    from gearshift import daemon as D
+    from tests import test_buttonspy as TB
+    monkeypatch.setattr(D, "WINDOWS", True)
+    monkeypatch.setattr(M, "WINDOWS", True)
+    monkeypatch.setattr(W, "WindowsRemapper", lambda macro, special: remapper)
+    dm, mouse = TB.setup(monkeypatch)
+    dm.mgr.scan()
+    TB.assign(dm, {"BTN_0x118": key("KEY_A")})
+    assert mouse.mode == 2 and mouse.spy_on and not remapper.input.wanted["mouse"]
+    dm._on_hidpp(mouse.spy_event(1 << 8))
+    dm._on_hidpp(mouse.spy_event(0))
+    assert remapper.settle() == [(e.KEY_A, 1), (e.KEY_A, 0)]
+    assert dm.last_press["name"] == "BTN_0x118"
+    dm.restore_devices()
+    assert mouse.mode == 1 and not mouse.spy_on
+
+
 # ---------------------------------------------------------------- the real thing
 @windows_only
 def test_service_wants_its_token(tmp_path, monkeypatch):
