@@ -83,6 +83,8 @@ def _bits(buf: bytes) -> list[int]:
 class InputDevice:
     def __init__(self, path: str):
         self.path = path
+        if fcntl is None:
+            raise OSError("evdev is Linux only")
         self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         buf = bytearray(256)
         try:

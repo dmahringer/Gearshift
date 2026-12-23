@@ -1,6 +1,8 @@
 """Recording keys through the service (issue #11): the keys must not reach the desktop."""
 import os, sys, time
 from types import SimpleNamespace
+
+import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from gearshift.evdev_lite import ecodes as e
@@ -123,6 +125,7 @@ def test_usb_root_stops_at_the_device_not_the_hub():
     assert M._usb_root(deep) == hub + "/1-2.4/1-2.4.1"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="walks Linux's /sys with its path separators")
 def test_keyboard_nodes_exclude_a_mouse_behind_the_same_hub(tmp_path, monkeypatch):
     """The Bazzite case: keyboard and mouse receivers on two ports of one (built-in) hub."""
     import glob as G, os as O
