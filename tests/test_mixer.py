@@ -45,6 +45,7 @@ class FakePW:
         self.next_id = 50
         self.procs = {}              # channel -> Proc
         self.configs = {}            # channel -> config file
+        self.links = set()           # (output port, input port) made with pw-link
 
     def add_stream(self, binary, name):
         self.next_id += 1
@@ -68,7 +69,28 @@ class FakePW:
             if p["media.class"] == "Stream/Output/Audio":
                 d.append({"id": 900 + i, "type": "PipeWire:Interface:Link",
                           "info": {"output-node-id": i, "input-node-id": self.dest(i)}})
+        d += [{"id": pid, "type": "PipeWire:Interface:Port", "info": {"direction": dr, "props": {
+              "node.id": nid, "audio.channel": ch, "port.monitor": mon}}} for pid, (nid, dr, ch, mon) in self.ports().items()]
+        d += [{"id": 5000 + k, "type": "PipeWire:Interface:Link", "info": {"output-port-id": o, "input-port-id": i}}
+              for k, (o, i) in enumerate(sorted(self.links))]
         return d
+
+    def ports(self):
+        """Our nodes' ports: channel sinks' monitors, the Mic's output, the stream mix's inputs."""
+        out = {}
+        for nid, p in self.nodes.items():
+            if nid < 100:
+                continue
+            if p["node.name"].endswith(".input"):
+                chans = [("input", f"AUX{k}", False) for k in range(10)]
+            elif p["media.class"] == "Audio/Sink":
+                pos = ["FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR"] if p.get("surround") else ["FL", "FR"]
+                chans = [("output", c, True) for c in pos] + [("input", c, False) for c in pos]
+            else:
+                chans = [("output", "MONO" if p["node.name"].endswith("mic") else c, False) for c in ("FL",)]
+            for k, (dr, ch, mon) in enumerate(chans):
+                out[nid * 100 + k] = (nid, dr, ch, mon)
+        return out
 
     def run(self, cmd, **kw):
         self.calls.append(cmd)
@@ -82,15 +104,28 @@ class FakePW:
             self.targets.pop(int(cmd[2]), None)
         elif cmd[0] == "pw-metadata":
             self.targets[int(cmd[1])] = int(cmd[3])
+        elif cmd[0] == "pw-link":
+            self.links.add((int(cmd[1]), int(cmd[2])))
         return type("R", (), {"stdout": out, "stderr": "", "returncode": 0})()
 
     def popen(self, cmd, **kw):
         assert cmd[:2] == ["pipewire", "-c"]
         text = open(cmd[2]).read()
-        ch = re.search(r'node.name = "gearshift_mix_(\w+)"', text).group(1)
+        ch = re.search(r'node.name = "gearshift_mix_(\w+)', text).group(1)
         self.configs[ch] = text
-        self.nodes[100 + MX.CHANNELS.index(ch)] = {
-            "node.name": MX.node_name(ch), "media.class": "Audio/Source" if ch == "mic" else "Audio/Sink"}
+        if ch == MX.MONITOR:
+            self.nodes[107] = {"node.name": MX.node_name(ch), "media.class": "Stream/Output/Audio"}
+            self.procs[ch] = Proc()
+            return self.procs[ch]
+        if ch == MX.STREAM:
+            self.nodes[105] = {"node.name": MX.node_name(ch), "media.class": "Audio/Source"}
+            self.nodes[106] = {"node.name": MX.node_name(ch) + ".input", "media.class": "Stream/Input/Audio"}
+        else:
+            self.nodes[100 + MX.CHANNELS.index(ch)] = {
+                "node.name": MX.node_name(ch), "media.class": "Audio/Source" if ch == "mic" else "Audio/Sink",
+                "surround": "7.1" in text}
+        self.links = {(o, i) for o, i in self.links if o // 100 != 100 + MX.CHANNELS.index(ch)} \
+            if ch != MX.STREAM else set()
         self.procs[ch] = Proc()
         return self.procs[ch]
 
@@ -114,6 +149,9 @@ class FakePW:
             node = name.split(":")[0]
             return float(re.search(rf'name = {node} label = mixer control = {{ "Gain 1" = (\S+)', conf).group(1))
         node, key = name.split(":")
+        m = re.search(rf'name = {node} label = \w+ control = {{[^}}]*"{re.escape(key)}" = ([^ }}]+)', conf)
+        if m:
+            return float(m.group(1))
         return float(re.search(rf"name = {node} label = bq_raw .*? {key} = (\S+)", conf).group(1))
 
     def channel_of(self, sid):
@@ -123,6 +161,116 @@ class FakePW:
 
 def mixer(pw):
     return MX.Mixer(run=pw.run, popen=pw.popen, which=lambda t: "/usr/bin/" + t)
+
+
+def test_mic_processing():
+    assert MX.mic_settings({"processing": {"threshold": -200, "gate": 1}}) == \
+        {"suppress": False, "gate": True, "threshold": -80, "listen": False, "listen_volume": 50}
+    fx = {"kind": "mic", "suppress": "/usr/lib/ladspa/librnnoise_ladspa.so", "gate": True, "threshold": -45}
+    conf = MX.config("mic", MIC, None, 1.0, fx)
+    assert 'type = ladspa name = rn plugin = "/usr/lib/ladspa/librnnoise_ladspa.so" label = noise_suppressor_mono' in conf
+    assert 'inputs = [ "rn:0" ]' in conf and '{ output = "gmul:Out" input = "eq0:In" }' in conf
+    # the gate opens fully at the threshold and closes over the 10 dB below: gain = log10(level) + add
+    assert MX.gate_controls(fx) == {"glin:Mult": 1.0, "glin:Add": 5.5}
+    assert 1.0 * (-45 / 10) + 5.5 == 1.0 and 1.0 * (-55 / 10) + 5.5 == 0.0
+    off = dict(fx, gate=False, suppress=None)
+    assert MX.gate_controls(off)["glin:Add"] == 1.0
+    conf = MX.config("mic", MIC, None, 1.0, off)
+    assert "ladspa" not in conf and 'inputs = [ "gx:In" ]' in conf
+    parts = " ".join(MX.props_params(None, 0.5, fx))
+    assert '"glin:Add" 5.5' in parts and '"vol:Gain 1" 0.5' in parts
+
+
+def test_find_rnnoise(tmp_path):
+    assert MX.find_rnnoise({"LADSPA_PATH": str(tmp_path)}) in (None, *[os.path.join(os.path.expanduser(d), MX.RNNOISE)
+                                                                       for d in MX.LADSPA_DIRS])
+    (tmp_path / MX.RNNOISE).write_bytes(b"")
+    assert MX.find_rnnoise({"LADSPA_PATH": "/nope:" + str(tmp_path)}) == str(tmp_path / MX.RNNOISE)
+
+
+def test_mic_gate_live_suppression_restarts():
+    pw = FakePW()
+    m = MX.Mixer(run=pw.run, popen=pw.popen, which=lambda t: "/usr/bin/" + t, rnnoise=lambda: "/x/rn.so")
+    cfg = {"enabled": True, "channels": {"mic": {"processing": {"gate": True, "threshold": -50}}}}
+    m.apply(cfg)
+    first = pw.procs["mic"]
+    assert "ladspa" not in pw.configs["mic"] and pw.control("mic", "glin:Add") == 6.0
+    cfg["channels"]["mic"]["processing"]["threshold"] = -40              # live
+    m.apply(cfg)
+    assert pw.procs["mic"] is first and pw.control("mic", "glin:Add") == 5.0
+    cfg["channels"]["mic"]["processing"]["suppress"] = True              # restarts the Mic only
+    game = pw.procs["game"]
+    m.apply(cfg)
+    assert pw.procs["mic"] is not first and pw.procs["game"] is game and 'plugin = "/x/rn.so"' in pw.configs["mic"]
+    assert m.status(cfg)["suppressor"]
+    # no plugin installed: asking for suppression changes nothing
+    pw2 = FakePW()
+    m2 = MX.Mixer(run=pw2.run, popen=pw2.popen, which=lambda t: "/usr/bin/" + t, rnnoise=lambda: None)
+    m2.apply(cfg)
+    assert "ladspa" not in pw2.configs["mic"] and not m2.status(cfg)["suppressor"]
+
+
+def test_listen_to_the_mic():
+    pw = FakePW()
+    m = mixer(pw)
+    cfg = {"enabled": True, "channels": {"chat": {"device": HEADSET}}}
+    m.apply(cfg)
+    assert MX.MONITOR not in pw.procs
+    cfg["channels"]["mic"] = {"processing": {"listen": True, "listen_volume": 50}}
+    m.apply(cfg)
+    conf = pw.configs[MX.MONITOR]
+    # the processed Mic, played where Chat plays
+    assert 'target.object = "gearshift_mix_mic"' in conf and f'target.object = "{HEADSET}"' in conf
+    assert '"Gain 1" = 0.125' in conf
+    first = pw.procs[MX.MONITOR]
+    cfg["channels"]["mic"]["processing"]["listen_volume"] = 100                 # live
+    m.apply(cfg)
+    assert pw.procs[MX.MONITOR] is first and any('"mon:Gain 1" 1.0' in c[4] for c in pw.calls if c[0] == "pw-cli")
+    assert not any(s["app"] == "monitor" for s in MX.streams(pw.dump()))
+    cfg["channels"]["mic"]["processing"]["listen"] = False
+    m.apply(cfg)
+    assert not first.alive and MX.MONITOR not in m.procs
+
+
+def test_streamer_mode():
+    pw = FakePW()
+    m = mixer(pw)
+    cfg = {"enabled": True, "channels": {"game": {"spatial": {"on": True}}, "media": {"stream_mute": True},
+                                          "chat": {"volume": 30, "stream_volume": 50}}}
+    m.apply(cfg)
+    assert MX.STREAM not in pw.procs and not m.status(cfg)["streamer"]
+    cfg["streamer"] = True
+    m.apply(cfg)
+    conf = pw.configs[MX.STREAM]
+    assert 'node.description = "Stream (Gearshift)"' in conf and "node.autoconnect = false" in conf
+    assert "audio.position = [ AUX0 AUX1 AUX2 AUX3 AUX4 AUX5 AUX6 AUX7 AUX8 AUX9 ]" in conf
+    # its own volumes: chat at 50 % (cubic) whatever you hear it at, media muted
+    assert '"Gain 2" = 0.125' in conf and '"Gain 3" = 0.0' in conf and '"Gain 1" = 1.0' in conf
+    # every channel linked in: 7.1 Game folds into L/R (no LFE), the mono Mic into both
+    links = MX.stream_links(pw.dump())
+    assert pw.links == set(links)
+    ins = {pid: c for pid, (n, d, c, mon) in pw.ports().items() if n == 106}
+    outs = {pid: (n, c) for pid, (n, d, c, mon) in pw.ports().items() if n != 106}
+    fed = {}
+    for o, i in links:
+        fed.setdefault(ins[i], set()).add(outs[o])
+    assert fed["AUX0"] == {(100, "FL"), (100, "FC"), (100, "RL"), (100, "SL")}
+    assert fed["AUX9"] == {(104, "MONO")} and fed["AUX8"] == {(104, "MONO")}
+    assert len(links) == 8 + 2 + 2 + 2 + 2
+    # live changes, and your own volume leaves the stream alone
+    calls = len(pw.calls)
+    cfg["channels"]["chat"]["stream_volume"] = 100
+    cfg["channels"]["game"]["volume"] = 10
+    m.apply(cfg)
+    sent = [c for c in pw.calls[calls:] if c[0] == "pw-cli" and c[2] == "105"]
+    assert len(sent) == 1 and '"sL:Gain 2" 1.0' in sent[0][4] and '"sL:Gain 1" 1.0' in sent[0][4]
+    # a channel that restarts is linked in again
+    cfg["channels"]["game"]["spatial"]["on"] = False
+    m.apply(cfg)
+    assert pw.links == set(MX.stream_links(pw.dump())) and len(pw.links) == 2 * 5
+    cfg["streamer"] = False
+    m.apply(cfg)
+    assert not pw.procs[MX.STREAM].alive and MX.STREAM not in m.procs
 
 
 def test_eq_math():

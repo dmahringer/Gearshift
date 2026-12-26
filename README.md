@@ -63,7 +63,12 @@ Also supports the **SteelSeries Arctis Nova Pro Wireless** headset (see below).
   pass and notch bands) and presets you can save. Game and Media also get **spatial audio**:
   the channel becomes a 7.1 output that is mixed down in *headphone* or *speaker* mode, tuned
   between *Performance* and *Immersion* (room reflections) and by distance, and you can drag the
-  virtual speakers around your head. Open it with **MIXER** at the top of the window.
+  virtual speakers around your head. The Mic gets **noise suppression** (RNNoise, needs the
+  `noise-suppression-for-voice` plugin), a **noise gate** set against a live level meter, and
+  *Listen to my mic* to hear yourself after all of that (a software sidetone).
+  Every strip has a **level meter**, and **streamer mode** adds a second set of sliders for a
+  separate stream mix, *Stream (Gearshift)*, to pick in OBS. Open it with **MIXER** at the top
+  of the window.
 - Works on **Wayland and X11**: buttons are remapped below the compositor (evdev/uinput).
 - **Tray icon:** closing the window keeps Gearshift in the tray, where you can open or quit
   it (turn this off in the gear menu). `gearshift --hidden` starts straight into the tray.
@@ -268,6 +273,14 @@ gearshiftd (user service)                   gearshift (GUI, PySide6)
   their channel the way pavucontrol moves them (the `target.object` metadata, so it needs
   WirePlumber or another session manager). An app moved somewhere else by hand is left there.
   Switching the mixer off or stopping the service brings the old default output and input back.
+- The Mic's noise gate is built from PipeWire's basic filters too (its own `noisegate` never
+  opens in the 1.6 releases): it follows the mic's level and fades it out over the 10 dB below
+  the threshold. Noise suppression loads `librnnoise_ladspa.so` from the usual LADSPA folders
+  or `~/.ladspa`; on Arch it's `pacman -S noise-suppression-for-voice`, elsewhere copy it from
+  the [release zip](https://github.com/werman/noise-suppression-for-voice/releases). Streamer
+  mode is one more filter-chain that mixes every channel (as apps play it, before your EQ;
+  the Mic after its processing) at its own volume into *Stream (Gearshift)*, linked in with
+  `pw-link`. The meters are small 8 kHz `pw-record`s that only run while the Mixer is on screen.
 - After an update the service restarts itself with the new code within about 20 seconds
   (`install.sh` restarts it right away). A window left in the tray offers a restart.
 - Mouse buttons the firmware doesn't send to Linux in host mode are found by reading the

@@ -73,11 +73,15 @@ DEFAULT_CONFIG = {
         "output": None,      # node.name of the output device for every channel; None = the default
         # "master", "game", "chat", "media", "aux", "mic" -> {"volume": 0..100, "mute": bool,
         #   "eq": [10 bands {type, freq, gain, q, on}] | None, "preset": name | None,
-        #   "device": node.name | None (= the mixer's output / the default input), "spatial": bool}
+        #   "device": node.name | None (= the mixer's output / the default input),
+        #   "spatial": {"on", "mode", "immersion", "distance", "front", "side", "rear"} (Game, Media),
+        #   "stream_volume": 0..100, "stream_mute": bool (streamer mode),
+        #   "processing": {"suppress": bool, "gate": bool, "threshold": dBFS} (Mic)}
         "channels": {},
         "chatmix": 0,        # -100 only Game .. 0 both .. 100 only Chat
         "apps": {},          # app -> output channel it is sent to
         "presets": {},       # name -> {"kind": "output" | "mic", "bands": [...]}: the user's own
+        "streamer": False,   # a second mix of every channel: "Stream (Gearshift)", for OBS
     },
 }
 

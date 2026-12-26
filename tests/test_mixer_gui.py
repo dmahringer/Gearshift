@@ -1,4 +1,5 @@
 """Mixer page: channels, apps dragged between them, volume, mute and EQ."""
+import math
 import os, sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import pytest
@@ -140,3 +141,84 @@ def test_channel_tab_eq_presets_spatial(window):
     p.show_tab("game")
     g = p.channels["game"].spatial
     assert g.on.isChecked() and g.mode_btns["headphone"].isChecked() and g.sliders["immersion"][0].value() == 30
+
+
+def test_mic_processing_panel(window):
+    w, client = window
+    p = w.mixer
+    p.show_tab("mic")
+    mic = p.channels["mic"].mic
+    assert mic.suppress.isChecked() and mic.gate.isChecked() and mic.threshold.value() == -48
+    assert mic.suppress.isEnabled() and "RNNoise" in mic.suppress_note.text()
+    m = w.store.config["mixer"]
+    mic.threshold.setValue(-30)
+    assert m["channels"]["mic"]["processing"]["threshold"] == -30 and mic.meter.threshold == -30
+    mic.gate.setChecked(False)
+    assert m["channels"]["mic"]["processing"]["gate"] is False and not mic.threshold.isEnabled()
+    assert mic.meter.threshold is None
+    mic.suppress.setChecked(False)
+    assert m["channels"]["mic"]["processing"]["suppress"] is False
+    # no plugin installed: say how to get it, and don't offer it
+    mic.set_suppressor(False)
+    assert not mic.suppress.isEnabled() and "noise-suppression-for-voice" in mic.suppress_note.text()
+    assert not mic.listen.isChecked() and not mic.listen_volume.isEnabled()
+    mic.listen.setChecked(True)
+    mic.listen_volume.setValue(70)
+    assert m["channels"]["mic"]["processing"]["listen"] is True
+    assert m["channels"]["mic"]["processing"]["listen_volume"] == 70 and mic.listen_value.text() == "70%"
+    # the demo's levels reach the mic meter while the Mic tab is open
+    assert mic.meter.db == -24
+    assert p.channels["game"].mic is None
+
+
+def test_streamer_mode_and_meters(window):
+    w, client = window
+    p = w.mixer
+    s = p.mixer.strips
+    assert not s["game"].stream_box.isVisibleTo(s["game"])
+    p.mixer.streamer.setChecked(True)
+    m = w.store.config["mixer"]
+    assert m["streamer"] is True and s["game"].stream_box.isVisibleTo(s["game"])
+    assert "Stream (Gearshift)" in p.mixer.streamer_note.text()
+    assert s["media"].stream_mute.isChecked() and s["media"].stream_value.text() == "STREAM MUTED"
+    assert s["mic"].stream_slider.value() == 90
+    s["chat"].stream_slider.setValue(40)
+    assert m["channels"]["chat"]["stream_volume"] == 40 and m["channels"]["chat"]["volume"] == 80
+    assert s["chat"].stream_value.text() == "STREAM 40%"
+    s["game"].stream_mute.setChecked(True)
+    assert m["channels"]["game"]["stream_mute"] is True
+    p.mixer.streamer.setChecked(False)
+    assert m["streamer"] is False and not s["game"].stream_box.isVisibleTo(s["game"])
+    # meters: each strip shows its channel, master the loudest output
+    assert s["game"].meter.db == -9 and s["master"].meter.db == -9 and s["aux"].meter.db == -60
+
+
+def test_meter_feed_reads_levels(monkeypatch):
+    from gearshift.gui import mixer as GM
+    feed = GM.MeterFeed()
+    got = []
+    feed.level.connect(lambda k, db: got.append((k, round(db, 1))))
+
+    class P:
+        def __init__(self, *chunks):
+            self.chunks = list(chunks)
+
+        def readAllStandardOutput(self):
+            return self.chunks.pop(0)
+    # raw little-endian samples (pw-record 1.0)
+    raw = GM.array.array("h", [0] * 12 + [16384, -8192]).tobytes()
+    p = P(raw[:10], raw[10:])
+    feed._read("game", p)
+    feed._read("game", p)
+    assert got == [("game", -6.0)]
+    # a Sun .au stream (newer pw-record writes one to stdout): header, then big-endian samples
+    got.clear()
+    samples = GM.array.array("h", [1000, -32767 // 4, 0, 5])
+    samples.byteswap()
+    au = (b".snd" + (32).to_bytes(4, "big") + b"\xff" * 4 + (3).to_bytes(4, "big") +
+          (8000).to_bytes(4, "big") + (1).to_bytes(4, "big") + b"\0" * 8) + samples.tobytes()
+    p = P(au[:7], au[7:33], au[33:])        # split anywhere, even mid-sample
+    for _ in range(3):
+        feed._read("chat", p)
+    assert got and max(db for _, db in got) == round(20 * math.log10((32767 // 4) / 32768), 1)
+    assert all(db < -10 for _, db in got)
